@@ -7,7 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import patch
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import parse_http_list, parse_keqv_list
 from uuid import uuid4
 from xml.etree import ElementTree as ET
@@ -55,6 +55,8 @@ class ChatIdentityTests(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(SCHEMA, {USERS: {**CAT, "Недействителен": "Edm.Boolean", "Служебный": "Edm.Boolean"}}))
         first_author.FirstAuthorTests.setUp(self)
+        self.enterContext(override_settings(ALLOWED_HOSTS=["testserver", "service2.example", "rovik.example"]))
+        self.client.defaults["HTTP_HOST"] = urlsplit(SITE).netloc
         self.enterContext(patch("pool_service.tests.test_onec_writes.xml_schema", side_effect=author_schema))
         self.peer = get_user_model().objects.create_user("synthetic-peer", first_name="Другой сотрудник")
         OrganizationAccess.objects.create(user=self.peer, organization=self.org, role="manager")
@@ -165,6 +167,60 @@ class ChatIdentityTests(TestCase):
         self.client.post(path, {"account_binding": page.context["account_binding"]})
         self.assertIsNotNone(OneCChatIdentity.objects.get().confirmed_at)
         self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
+
+    @override_settings(SITE_URL="https://rovik.example")
+    def test_confirmation_and_widget_use_login_host_with_separate_mcp_resource(self):
+        resource = "https://rovik.example/mcp/1c-drafts"
+        access_token = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
+        access_token.audience = resource
+        access_token.save(update_fields=["audience"])
+        access_token.grant.resource = resource
+        access_token.grant.save(update_fields=["resource"])
+        self.client.defaults["HTTP_HOST"] = "rovik.example"
+        result = self.call()
+        self.assertEqual(result["structuredContent"]["status"], "identity_required")
+        url = result["_meta"]["confirmation_url"]
+        self.assertTrue(url.startswith(SITE + "/onec/drafts/identity/"))
+        content = self.rpc("resources/read", {"uri": result["_meta"]["openai/outputTemplate"]}).json()["result"]["contents"][0]
+        self.assertEqual(content["_meta"]["openai/widgetCSP"]["redirect_domains"], [SITE])
+        self.client.defaults["HTTP_HOST"] = urlsplit(SITE).netloc
+        self.client.force_login(self.actor)
+        page = self.client.get(url, secure=True)
+        self.assertContains(page, "Сотрудник А")
+        self.assertContains(page, "Подтвердить")
+        self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
+        access_token.refresh_from_db()
+        self.assertEqual(access_token.audience, resource)
+        self.assertFalse(self.fresh.posts)
+
+    def test_old_alias_link_uses_existing_login_session_and_preserves_chat_return(self):
+        path = self.start()
+        callback = "https://chatgpt.com/c/synthetic-chat?resume=identity&source=widget"
+        alias = Client(HTTP_HOST="rovik.example")
+        response = alias.get(path, {"redirectUrl": callback, "untrusted": "drop"}, secure=True)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.url.startswith(SITE + path + "?"))
+        self.assertEqual(parse_qs(urlsplit(response.url).query), {"redirectUrl": [callback]})
+        self.assertEqual(response["Referrer-Policy"], "no-referrer")
+        self.assertNotIn("sessionid", response.cookies)
+        self.client.force_login(self.actor)
+        page = self.client.get(response.url, secure=True)
+        self.assertContains(page, "Сотрудник А")
+        self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
+        confirmed = self.client.post(path, {"account_binding": page.context["account_binding"]}, secure=True)
+        self.assertEqual(confirmed.url, callback)
+        self.assertEqual(self.call()["structuredContent"]["status"], "confirmed")
+        self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
+
+    def test_alias_redirect_drops_untrusted_return_and_revoked_links_stay_closed(self):
+        path = self.start()
+        alias = Client(HTTP_HOST="rovik.example")
+        response = alias.get(path, {"redirectUrl": "https://chatgpt.com.evil.example/", "next": "https://evil.example/"})
+        self.assertEqual(response.url, SITE + path)
+        OneCChatIdentity.objects.update(revoked_at=timezone.now())
+        self.assertEqual(alias.get(path).status_code, 404)
         self.assertFalse(self.fresh.posts)
 
     def test_parallel_chats_keep_different_authors_without_changing_oauth_owner(self):
