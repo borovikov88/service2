@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from pool_service.models import Employee, FinanceMcpAccessToken, Organization, OrganizationAccess
 from pool_service.onec_draft_models import OneCChatIdentity, OneCDraftRequest, OneCWriteFence
-from pool_service.onec_chat_views import return_url
+from pool_service.onec_chat_views import WIDGET_URI, return_url
 from pool_service.reward_models import OneCAuthorIdentity
 from pool_service.services import onec_chat_identity as identity
 from pool_service.services.onec_draft_requests import DraftUnavailable
@@ -71,21 +71,22 @@ class ChatIdentityTests(TestCase):
             onec_user_id=ref, raw_name=name, status="mapped", confirmed_by=self.actor, confirmed_at=timezone.now())
         return ref, mapping
 
-    def rpc(self, method, params, token=None):
+    def rpc(self, method, params, token=None, *, version="2025-11-25"):
         return self.client.post(reverse("onec_drafts_mcp"), data=json.dumps({"jsonrpc": "2.0", "id": 1,
             "method": method, "params": params}), content_type="application/json", HTTP_ACCEPT="application/json",
-            HTTP_AUTHORIZATION="Bearer " + (token or self.bearer))
+            HTTP_AUTHORIZATION="Bearer " + (token or self.bearer), HTTP_MCP_PROTOCOL_VERSION=version)
 
     def call(self, name="get_chat_identity", args=None, *, chat="chat-a", subject="person-a", token=None, metadata=True):
         params = {"name": name, "arguments": args or {}}
         if metadata:
             params["_meta"] = {"openai/session": chat, "openai/subject": subject}
-        return self.rpc("tools/call", params, token).json()["result"]
+        payload = self.rpc("tools/call", params, token).json()
+        return payload["result"] if "result" in payload else payload
 
     def start(self, **kwargs):
         result = self.call(**kwargs)
-        self.assertEqual(result["structuredContent"]["status"], "identity_required", result)
-        return urlsplit(result["_meta"]["confirmation_url"]).path
+        self.assertEqual(result["error"]["code"], -32042, result)
+        return urlsplit(result["error"]["data"]["elicitations"][0]["url"]).path
 
     def confirm(self, user=None, **kwargs):
         path = self.start(**kwargs)
@@ -169,8 +170,37 @@ class ChatIdentityTests(TestCase):
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
 
+    @override_settings(CSRF_COOKIE_SECURE=True, SESSION_COOKIE_SECURE=True)
+    def test_secure_confirmation_accepts_same_origin_form_and_rejects_forged_posts(self):
+        path = self.start()
+        browser = Client(enforce_csrf_checks=True, HTTP_HOST=urlsplit(SITE).netloc)
+        browser.force_login(self.actor)
+        page = browser.get(path, secure=True)
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page["Referrer-Policy"], "same-origin")
+        self.assertNotContains(page, '<meta name="referrer" content="no-referrer">')
+        self.assertTemplateUsed(page, "pool_service/base.html")
+        fields = {"account_binding": page.context["account_binding"],
+                  "csrfmiddlewaretoken": str(page.context["csrf_token"])}
+        for data, headers in (
+            ({"account_binding": fields["account_binding"]}, {"HTTP_REFERER": SITE + path}),
+            (fields, {}),
+            (fields, {"HTTP_REFERER": "https://outside.example/"}),
+            (fields, {"HTTP_REFERER": SITE + path, "HTTP_ORIGIN": "https://outside.example"}),
+        ):
+            with self.subTest(headers=headers, has_token="csrfmiddlewaretoken" in data):
+                self.assertEqual(browser.post(path, data, secure=True, **headers).status_code, 403)
+                self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
+        # Some mobile authorization browsers omit Origin on same-site form POSTs.
+        approved = browser.post(path, fields, secure=True, HTTP_REFERER=SITE + path)
+        self.assertEqual(approved.status_code, 200)
+        self.assertTrue(approved.context["done"])
+        self.assertEqual(OneCChatIdentity.objects.get().user_id, self.actor.pk)
+        self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
+
     @override_settings(SITE_URL="https://rovik.example")
-    def test_confirmation_and_widget_use_login_host_with_separate_mcp_resource(self):
+    def test_native_confirmation_uses_login_host_with_separate_mcp_resource(self):
         resource = "https://rovik.example/mcp/1c-drafts"
         access_token = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
         access_token.audience = resource
@@ -179,16 +209,16 @@ class ChatIdentityTests(TestCase):
         access_token.grant.save(update_fields=["resource"])
         self.client.defaults["HTTP_HOST"] = "rovik.example"
         result = self.call()
-        self.assertEqual(result["structuredContent"]["status"], "identity_required")
-        url = result["_meta"]["confirmation_url"]
+        self.assertEqual(result["error"]["code"], -32042)
+        url = result["error"]["data"]["elicitations"][0]["url"]
         self.assertTrue(url.startswith(SITE + "/onec/drafts/identity/"))
-        content = self.rpc("resources/read", {"uri": result["_meta"]["openai/outputTemplate"]}).json()["result"]["contents"][0]
+        content = self.rpc("resources/read", {"uri": WIDGET_URI}).json()["result"]["contents"][0]
         self.assertEqual(content["_meta"]["openai/widgetCSP"]["redirect_domains"], [SITE])
         self.client.defaults["HTTP_HOST"] = urlsplit(SITE).netloc
         self.client.force_login(self.actor)
         page = self.client.get(url, secure=True)
         self.assertContains(page, "Сотрудник А")
-        self.assertContains(page, "Подтвердить")
+        self.assertContains(page, "Разрешить доступ")
         self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
         access_token.refresh_from_db()
         self.assertEqual(access_token.audience, resource)
@@ -241,7 +271,7 @@ class ChatIdentityTests(TestCase):
     def test_changed_chat_subject_or_grant_requires_new_identity(self):
         self.confirm()
         for kwargs in ({"chat": "other"}, {"subject": "other"}, {"token": self.token()}):
-            self.assertEqual(self.call(**kwargs)["structuredContent"]["status"], "identity_required")
+            self.assertEqual(self.call(**kwargs)["error"]["code"], -32042)
         self.assertEqual(OneCChatIdentity.objects.filter(confirmed_at__isnull=False).count(), 1)
 
     def test_confirmation_cannot_switch_accounts_or_reuse_old_account_binding(self):
@@ -430,17 +460,55 @@ class ChatIdentityTests(TestCase):
         for url in ("https://chatgpt.com.evil.example/c/x", "http://chatgpt.com/c/x", "https://other@chatgpt.com/c/x", "https://chatgpt.com:444/c/x", "//chatgpt.com/c/x"):
             self.assertEqual(return_url(url), "")
 
-    def test_widget_contract_and_new_mode_instructions(self):
+    def test_native_consent_contract_without_new_widget_and_no_business_writes(self):
         tools = self.rpc("tools/list", {}).json()["result"]["tools"]
-        tool = next(t for t in tools if t["name"] == "get_chat_identity")
-        self.assertTrue(tool["_meta"]["openai/widgetAccessible"])
-        uri = tool["_meta"]["openai/outputTemplate"]
-        content = self.rpc("resources/read", {"uri": uri}).json()["result"]["contents"][0]
+        challenge_ids = set()
+        for tool in tools:
+            self.assertNotIn("openai/outputTemplate", tool["_meta"])
+            self.assertNotIn("openai/widgetAccessible", tool["_meta"])
+            response = self.rpc("tools/call", {"name": tool["name"], "arguments": {},
+                "_meta": {"openai/session": "chat-native", "openai/subject": "person-a"}})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["MCP-Protocol-Version"], "2025-11-25")
+            payload = response.json()
+            self.assertNotIn("result", payload)
+            self.assertEqual(payload["error"]["code"], -32042)
+            prompt, = payload["error"]["data"]["elicitations"]
+            self.assertEqual(prompt["mode"], "url")
+            self.assertTrue(prompt["url"].startswith(SITE + "/onec/drafts/identity/"))
+            self.assertTrue(prompt["message"])
+            challenge_ids.add(prompt["elicitationId"])
+        row = OneCChatIdentity.objects.get()
+        self.assertEqual(challenge_ids, {str(row.challenge_nonce)})
+        self.assertIsNone(row.confirmed_at)
+        self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
+        self.assertEqual(self.rpc("resources/list", {}).json()["result"]["resources"], [])
+        # Previously rendered cards can still resolve their template.
+        content = self.rpc("resources/read", {"uri": WIDGET_URI}).json()["result"]["contents"][0]
         self.assertIn("openExternal", content["text"])
         self.assertIn("redirect_domains", content["_meta"]["openai/widgetCSP"])
         self.assertNotIn("ticket", json.dumps(tools))
         self.client.force_login(self.actor)
         self.assertContains(self.client.get(reverse("onec_drafts_home")), "подтвердите личность")
+
+    def test_protocol_negotiation_and_legacy_clients_never_bypass_chat_consent(self):
+        for requested in ("2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"):
+            with self.subTest(requested=requested):
+                expected = "2025-11-25" if requested == "2026-07-28" else requested
+                response = self.rpc("initialize", {"protocolVersion": requested,
+                    "clientInfo": {"name": "synthetic-client", "version": "1"},
+                    "capabilities": {"elicitation": {"url": {}}}}, version=requested)
+                result = response.json()["result"]
+                self.assertEqual(result["protocolVersion"], expected)
+                self.assertEqual(response["MCP-Protocol-Version"], expected)
+                self.assertIn("Let the MCP client handle URL elicitation", result["instructions"])
+                blocked = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc,
+                    "_meta": {"openai/session": "chat-version", "openai/subject": "person-a"}}, version=expected)
+                self.assertEqual(blocked.json()["error"]["code"], -32042)
+        self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
+        self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
 
     def test_widget_external_return_and_expired_link_refresh(self):
         node = shutil.which("node")
