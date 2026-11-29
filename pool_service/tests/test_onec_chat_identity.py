@@ -1,11 +1,12 @@
 """Conversation isolation and browser identity are independent of the OAuth owner."""
+import base64
 import hashlib
 import json
 import shutil
 import subprocess
 from datetime import timedelta
 from pathlib import Path
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import parse_http_list, parse_keqv_list
@@ -23,6 +24,7 @@ from pool_service.onec_draft_models import OneCChatIdentity, OneCDraftRequest, O
 from pool_service.onec_chat_views import WIDGET_URI, return_url
 from pool_service.reward_models import OneCAuthorIdentity
 from pool_service.services import onec_chat_identity as identity
+from pool_service.services import onec_chat_oauth as chat_oauth
 from pool_service.services.onec_draft_requests import DraftUnavailable
 from pool_service.services.onec_write_connection import ITEMS
 from pool_service.services.onec_write_documents import AUTHOR, ORDER
@@ -83,10 +85,17 @@ class ChatIdentityTests(TestCase):
         payload = self.rpc("tools/call", params, token).json()
         return payload["result"] if "result" in payload else payload
 
+    def chat_scope(self, result):
+        self.assertTrue(result["isError"], result)
+        challenge, = result["_meta"]["mcp/www_authenticate"]
+        params = parse_keqv_list(parse_http_list(challenge.removeprefix("Bearer ")))
+        self.assertEqual(params["error"], "insufficient_scope")
+        scope, = [s for s in params["scope"].split() if s.startswith(chat_oauth.SCOPE_PREFIX)]
+        return scope
+
     def start(self, **kwargs):
-        result = self.call(**kwargs)
-        self.assertEqual(result["error"]["code"], -32042, result)
-        return urlsplit(result["error"]["data"]["elicitations"][0]["url"]).path
+        scope = self.chat_scope(self.call(**kwargs))
+        return reverse("onec_chat_confirm", kwargs={"token": scope[len(chat_oauth.SCOPE_PREFIX):]})
 
     def confirm(self, user=None, **kwargs):
         path = self.start(**kwargs)
@@ -209,8 +218,9 @@ class ChatIdentityTests(TestCase):
         access_token.grant.save(update_fields=["resource"])
         self.client.defaults["HTTP_HOST"] = "rovik.example"
         result = self.call()
-        self.assertEqual(result["error"]["code"], -32042)
-        url = result["error"]["data"]["elicitations"][0]["url"]
+        scope = self.chat_scope(result)
+        from pool_service.onec_chat_views import confirmation_url
+        url = confirmation_url(scope[len(chat_oauth.SCOPE_PREFIX):])
         self.assertTrue(url.startswith(SITE + "/onec/drafts/identity/"))
         content = self.rpc("resources/read", {"uri": WIDGET_URI}).json()["result"]["contents"][0]
         self.assertEqual(content["_meta"]["openai/widgetCSP"]["redirect_domains"], [SITE])
@@ -271,7 +281,7 @@ class ChatIdentityTests(TestCase):
     def test_changed_chat_subject_or_grant_requires_new_identity(self):
         self.confirm()
         for kwargs in ({"chat": "other"}, {"subject": "other"}, {"token": self.token()}):
-            self.assertEqual(self.call(**kwargs)["error"]["code"], -32042)
+            self.chat_scope(self.call(**kwargs))
         self.assertEqual(OneCChatIdentity.objects.filter(confirmed_at__isnull=False).count(), 1)
 
     def test_confirmation_cannot_switch_accounts_or_reuse_old_account_binding(self):
@@ -471,15 +481,10 @@ class ChatIdentityTests(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response["MCP-Protocol-Version"], "2025-11-25")
             payload = response.json()
-            self.assertNotIn("result", payload)
-            self.assertEqual(payload["error"]["code"], -32042)
-            prompt, = payload["error"]["data"]["elicitations"]
-            self.assertEqual(prompt["mode"], "url")
-            self.assertTrue(prompt["url"].startswith(SITE + "/onec/drafts/identity/"))
-            self.assertTrue(prompt["message"])
-            challenge_ids.add(prompt["elicitationId"])
+            self.assertNotIn("error", payload)
+            challenge_ids.add(self.chat_scope(payload["result"]))
         row = OneCChatIdentity.objects.get()
-        self.assertEqual(challenge_ids, {str(row.challenge_nonce)})
+        self.assertEqual(challenge_ids, {chat_oauth.scope_for(row)})
         self.assertIsNone(row.confirmed_at)
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
@@ -502,10 +507,10 @@ class ChatIdentityTests(TestCase):
                 result = response.json()["result"]
                 self.assertEqual(result["protocolVersion"], expected)
                 self.assertEqual(response["MCP-Protocol-Version"], expected)
-                self.assertIn("Let the MCP client handle URL elicitation", result["instructions"])
+                self.assertIn("Let the MCP client handle the OAuth consent challenge", result["instructions"])
                 blocked = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc,
                     "_meta": {"openai/session": "chat-version", "openai/subject": "person-a"}}, version=expected)
-                self.assertEqual(blocked.json()["error"]["code"], -32042)
+                self.chat_scope(blocked.json()["result"])
         self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
@@ -523,6 +528,204 @@ class ChatIdentityTests(TestCase):
     SITE_URL=SITE, ADVISOR_FINANCE_MCP_AUTH_ISSUER=SITE,
     ONEC_ODATA_BASE_URL=BASE, ONEC_ODATA_USERNAME="reader", ONEC_ODATA_PASSWORD="test-read",
     ONEC_MCP_DRAFT_USERNAME="draft-service", ONEC_MCP_DRAFT_PASSWORD="test-write")
+class ChatOAuthTests(TestCase):
+    setUp = ChatIdentityTests.setUp
+    map_user = ChatIdentityTests.map_user
+    token = ChatIdentityTests.token
+    rpc = ChatIdentityTests.rpc
+    call = ChatIdentityTests.call
+    chat_scope = ChatIdentityTests.chat_scope
+
+    def authorize_params(self, scope=None, **kwargs):
+        scope = scope or self.chat_scope(self.call(**kwargs))
+        verifier = "p" * 48
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        return {"client_id": self.app.client_id, "redirect_uri": first_author.REDIRECT,
+            "resource": SITE + "/mcp/1c-drafts", "response_type": "code", "state": "synthetic-step-up",
+            "code_challenge_method": "S256", "code_challenge": challenge,
+            "scope": "service2.onec.drafts offline_access " + scope}
+
+    def exchange(self, params, code, **extra):
+        body = {"grant_type": "authorization_code", "client_id": self.app.client_id,
+            "redirect_uri": first_author.REDIRECT, "resource": params["resource"],
+            "code_verifier": "p" * 48, "code": code, **extra}
+        return self.client.post("/oauth/finance/token", urlencode(body), content_type="application/x-www-form-urlencoded")
+
+    def approve(self, user=None, params=None, **kwargs):
+        params = params or self.authorize_params(**kwargs)
+        self.client.force_login(user or self.peer)
+        page = self.client.get("/oauth/finance/authorize", params, secure=True)
+        self.assertEqual(page.status_code, 200)
+        approved = self.client.post("/oauth/finance/authorize", {**params, "decision": "approve",
+            "consent_binding": page.context["consent_binding"]}, secure=True)
+        self.assertEqual(approved.status_code, 302)
+        query = parse_qs(urlsplit(approved.url).query)
+        self.assertEqual(query["state"], [params["state"]])
+        self.assertEqual(query["iss"], [SITE])
+        code, = query["code"]
+        response = self.exchange(params, code)
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json(), params, code
+
+    def test_oauth_callback_preserves_original_grant_and_confirms_exact_chat_author(self):
+        source = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
+        result, params, code = self.approve()
+        token = result["access_token"]
+        issued = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(token.encode()).hexdigest())
+        self.assertNotEqual(issued.grant_id, source.grant_id)
+        self.assertEqual(issued.grant.authorized_by_id, self.peer.pk)
+        source.refresh_from_db()
+        self.assertIsNone(source.revoked_at)
+        self.assertEqual(source.grant.authorized_by_id, self.actor.pk)
+        row = OneCChatIdentity.objects.get()
+        self.assertEqual((row.grant_id, row.user_id), (source.grant_id, self.peer.pk))
+        self.assertEqual(self.call(token=token)["structuredContent"]["employee_name"], "Сотрудник Б")
+        self.assertFalse(self.fresh.posts)
+        created = self.call("create_1c_document", self.doc, token=token)
+        self.assertFalse(created["isError"], created)
+        self.assertEqual(self.fresh.posts[-1][1][AUTHOR], self.peer_author)
+        self.assertEqual(self.exchange(params, code).status_code, 400)
+
+    def test_bridge_never_inherits_sibling_chats_or_another_subject(self):
+        result, _, _ = self.approve()
+        token = result["access_token"]
+        for args in ({"chat": "other"}, {"subject": "other"}):
+            self.chat_scope(self.call(token=token, **args))
+        self.assertEqual(OneCChatIdentity.objects.filter(confirmed_at__isnull=False).count(), 1)
+        self.assertFalse(self.fresh.posts)
+
+    def test_scope_cannot_transfer_original_grant_or_another_employee_identity(self):
+        result, _, _ = self.approve()
+        token = result["access_token"]
+        issued = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(token.encode()).hexdigest())
+        issued.grant.authorized_by = self.actor
+        issued.grant.save(update_fields=["authorized_by"])
+        self.chat_scope(self.call(token=token))
+        self.assertFalse(self.fresh.posts)
+
+    def test_bridge_requires_scope_in_both_token_and_grant_and_live_original_grant(self):
+        result, _, _ = self.approve()
+        token = result["access_token"]
+        issued = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(token.encode()).hexdigest())
+        for target in (issued, issued.grant):
+            scopes = list(target.scopes)
+            target.scopes = [s for s in scopes if not s.startswith(chat_oauth.SCOPE_PREFIX)]
+            target.save(update_fields=["scopes"])
+            self.assertTrue(self.call(token=token)["isError"])
+            target.scopes = scopes
+            target.save(update_fields=["scopes"])
+        row = OneCChatIdentity.objects.filter(confirmed_at__isnull=False).get()
+        row.grant.revoked_at = timezone.now()
+        row.grant.save(update_fields=["revoked_at"])
+        self.assertTrue(self.call(token=token)["isError"])
+        self.assertFalse(self.fresh.posts)
+
+    def test_confirmed_scope_refresh_outlives_challenge_and_source_access_token(self):
+        result, _, _ = self.approve()
+        OneCChatIdentity.objects.update(challenge_expires_at=timezone.now()-timedelta(minutes=1))
+        FinanceMcpAccessToken.objects.filter(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest()).update(
+            expires_at=timezone.now()-timedelta(seconds=1))
+        body = {"grant_type": "refresh_token", "client_id": self.app.client_id,
+            "resource": SITE + "/mcp/1c-drafts", "refresh_token": result["refresh_token"], "scope": result["scope"]}
+        refreshed = self.client.post("/oauth/finance/token", urlencode(body), content_type="application/x-www-form-urlencoded")
+        self.assertEqual(refreshed.status_code, 200, refreshed.content)
+        self.assertEqual(self.call(token=refreshed.json()["access_token"])["structuredContent"]["employee_name"], "Сотрудник Б")
+
+    def test_step_up_preserves_existing_offline_permission_in_the_challenge(self):
+        def scopes():
+            challenge, = self.call()["_meta"]["mcp/www_authenticate"]
+            return parse_keqv_list(parse_http_list(challenge.removeprefix("Bearer ")))["scope"].split()
+        self.assertNotIn("offline_access", scopes())
+        source = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
+        source.scopes.append("offline_access")
+        source.save(update_fields=["scopes"])
+        self.assertNotIn("offline_access", scopes())
+        source.grant.scopes.append("offline_access")
+        source.grant.save(update_fields=["scopes"])
+        requested = scopes()
+        self.assertIn("offline_access", requested)
+        params = self.authorize_params(scope=next(s for s in requested if s.startswith(chat_oauth.SCOPE_PREFIX)))
+        params["scope"] = " ".join(requested)
+        result, _, _ = self.approve(params=params)
+        self.assertIn("refresh_token", result)
+
+    def test_oauth_page_uses_shared_style_and_same_origin_csrf_with_account_binding(self):
+        params = self.authorize_params()
+        browser = Client(enforce_csrf_checks=True, HTTP_HOST=urlsplit(SITE).netloc)
+        browser.force_login(self.peer)
+        path = "/oauth/finance/authorize"
+        page = browser.get(path, params, secure=True)
+        self.assertTemplateUsed(page, "pool_service/base.html")
+        self.assertContains(page, "Разрешить доступ")
+        self.assertContains(page, "Сотрудник Б")
+        self.assertEqual(page["Referrer-Policy"], "same-origin")
+        form = {**params, "decision": "approve", "consent_binding": page.context["consent_binding"],
+            "csrfmiddlewaretoken": browser.cookies["csrftoken"].value}
+        self.assertEqual(browser.post(path, form, secure=True).status_code, 403)
+        self.assertEqual(browser.post(path, form, secure=True, HTTP_ORIGIN="https://evil.example").status_code, 403)
+        self.assertEqual(browser.post(path, form, secure=True, HTTP_REFERER=SITE+path).status_code, 302)
+        self.assertFalse(self.fresh.posts)
+
+    def test_oauth_rejects_account_switch_cancel_and_repeated_approval(self):
+        from pool_service.models import FinanceMcpGrant
+        params = self.authorize_params()
+        self.client.force_login(self.actor)
+        page = self.client.get("/oauth/finance/authorize", params)
+        count = FinanceMcpGrant.objects.count()
+        self.client.force_login(self.peer)
+        rejected = self.client.post("/oauth/finance/authorize", {**params, "decision": "approve",
+            "consent_binding": page.context["consent_binding"]})
+        self.assertIn("error=access_denied", rejected.url)
+        self.assertEqual(FinanceMcpGrant.objects.count(), count)
+        self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
+        page = self.client.get("/oauth/finance/authorize", params)
+        form = {**params, "decision": "deny", "consent_binding": page.context["consent_binding"]}
+        self.assertIn("error=access_denied", self.client.post("/oauth/finance/authorize", form).url)
+        form["decision"] = "approve"
+        self.assertIn("code=", self.client.post("/oauth/finance/authorize", form).url)
+        self.assertEqual(self.client.post("/oauth/finance/authorize", form).status_code, 400)
+        self.assertEqual(FinanceMcpGrant.objects.count(), count+1)
+        self.assertFalse(self.fresh.posts)
+
+    def test_authorization_code_failure_rolls_back_chat_confirmation(self):
+        from pool_service.operations_mcp_auth import OperationsMcpOAuthError
+        params = self.authorize_params()
+        self.client.force_login(self.peer)
+        page = self.client.get("/oauth/finance/authorize", params)
+        with patch("pool_service.operations_mcp_auth._issue_authorization_code",
+                side_effect=OperationsMcpOAuthError("access_denied", "changed")):
+            response = self.client.post("/oauth/finance/authorize", {**params, "decision": "approve",
+                "consent_binding": page.context["consent_binding"]})
+        self.assertIn("error=access_denied", response.url)
+        self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
+
+    def test_scope_union_selects_one_pending_and_does_not_copy_previous_permissions(self):
+        result, old, _ = self.approve()
+        pending = self.chat_scope(self.call(token=result["access_token"], chat="second"))
+        params = self.authorize_params(scope=pending)
+        params["scope"] += " " + next(s for s in old["scope"].split() if s.startswith(chat_oauth.SCOPE_PREFIX))
+        second, _, _ = self.approve(user=self.actor, params=params)
+        self.assertEqual([s for s in second["scope"].split() if s.startswith(chat_oauth.SCOPE_PREFIX)], [pending])
+        self.assertEqual(self.call(token=second["access_token"], chat="second")["structuredContent"]["employee_name"], "Сотрудник А")
+        self.assertTrue(self.call(token=second["access_token"])["isError"])
+
+    def test_ambiguous_expired_and_tampered_scopes_never_authorize(self):
+        first = self.chat_scope(self.call())
+        second = self.chat_scope(self.call(chat="second"))
+        self.client.force_login(self.peer)
+        for scope in (first + " " + second, first[:-1] + ("A" if first[-1] != "A" else "B")):
+            response = self.client.get("/oauth/finance/authorize", self.authorize_params(scope=scope))
+            self.assertEqual(response.status_code, 400)
+        OneCChatIdentity.objects.update(challenge_expires_at=timezone.now()-timedelta(seconds=1))
+        self.assertEqual(self.client.get("/oauth/finance/authorize", self.authorize_params(scope=first)).status_code, 400)
+        self.assertFalse(OneCChatIdentity.objects.filter(confirmed_at__isnull=False).exists())
+        self.assertFalse(self.fresh.posts)
+
+
+@override_settings(ONEC_MCP_DIRECT_DRAFTS_ENABLED=True, ONEC_MCP_CHAT_IDENTITY_ENABLED=True,
+    SITE_URL=SITE, ADVISOR_FINANCE_MCP_AUTH_ISSUER=SITE,
+    ONEC_ODATA_BASE_URL=BASE, ONEC_ODATA_USERNAME="reader", ONEC_ODATA_PASSWORD="test-read",
+    ONEC_MCP_DRAFT_USERNAME="draft-service", ONEC_MCP_DRAFT_PASSWORD="test-write")
 class ChatIdentityLockTests(TransactionTestCase):
     setUp = ChatIdentityTests.setUp
     map_user = ChatIdentityTests.map_user
@@ -530,6 +733,42 @@ class ChatIdentityLockTests(TransactionTestCase):
     rpc = ChatIdentityTests.rpc
     call = ChatIdentityTests.call
     start = ChatIdentityTests.start
+    chat_scope = ChatIdentityTests.chat_scope
+
+    @skipUnlessDBFeature("has_select_for_update_nowait")
+    def test_concurrent_oauth_approval_issues_only_one_new_grant(self):
+        from pool_service.models import FinanceMcpGrant, FinanceMcpAuthorizationCode
+        from pool_service.operations_mcp_auth import ONEC_DRAFTS, OperationsMcpOAuthError
+        from pool_service.operations_mcp_auth import validate_authorization_request, issue_authorization_code
+        authorization = validate_authorization_request(ChatOAuthTests.authorize_params(self), ONEC_DRAFTS)
+        before = FinanceMcpGrant.objects.count()
+        barrier, outcomes = Barrier(2), []
+
+        def approve_in_connection():
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                code = issue_authorization_code(authorization=dict(authorization), user=self.peer, policy=ONEC_DRAFTS)
+                outcomes.append(("code", code))
+            except OperationsMcpOAuthError as exc:
+                outcomes.append(("error", exc.error))
+            except Exception as exc:
+                outcomes.append(("unexpected", type(exc).__name__))
+            finally:
+                close_old_connections()
+
+        threads = [Thread(target=approve_in_connection) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=15)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(sorted(kind for kind, _ in outcomes), ["code", "error"], outcomes)
+        self.assertIn(("error", "access_denied"), outcomes)
+        self.assertEqual(FinanceMcpGrant.objects.count(), before+1)
+        self.assertEqual(FinanceMcpAuthorizationCode.objects.count(), 1)
+        self.assertEqual(OneCChatIdentity.objects.get().user_id, self.peer.pk)
+        self.assertFalse(self.fresh.posts)
 
     @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_cross_grant_confirmation_locks_org_first_and_observes_revocation(self):
