@@ -137,17 +137,13 @@
 
   const frame = workspace.querySelector(".mail-html-reader");
   if (frame) {
-    function fit() {
-      const body = frame.contentDocument?.body;
-      if (!body) return;
-      const resize = () => {
-        const height = Math.ceil(Math.max(body.scrollHeight, body.getBoundingClientRect().height));
-        if (height) frame.style.height = Math.min(height + 4, 45000) + "px";
-      };
-      resize();
-      if (window.ResizeObserver) new ResizeObserver(resize).observe(body);
-    }
-    frame.addEventListener("load", fit);
-    if (frame.contentDocument?.readyState === "complete") fit();
+    window.addEventListener("message", event => {
+      if (event.source !== frame.contentWindow || event.origin !== "null" || event.data?.type !== "crm-mail-height") return;
+      const height = event.data.height;
+      if (Number.isSafeInteger(height) && height > 0) frame.style.height = Math.min(height + 4, 45000) + "px";
+    });
+    const measure = () => frame.contentWindow?.postMessage("crm-mail-measure", "*");
+    frame.addEventListener("load", measure);
+    measure();
   }
 })();

@@ -1,4 +1,6 @@
 """Restricted email markup for reading and composing. No remote resource is fetched server-side."""
+import base64
+import hashlib
 import re
 from html import escape, unescape
 from html.parser import HTMLParser
@@ -30,6 +32,23 @@ READER_ATTRIBUTES = {**ATTRIBUTES, "*": ATTRIBUTES["*"] | {"class", "id", "bgcol
 FRAME_CSS = """*{box-sizing:border-box}html,body{margin:0;padding:0}body{font:15px/1.45 Arial,sans-serif;
 color:#23282e;background:white;overflow-wrap:anywhere}img{max-width:100%!important;height:auto}
 table{max-width:100%!important}pre{white-space:pre-wrap}a{color:#1269b0}"""
+
+# A sandboxed letter has an opaque origin. Only this fixed script can report its
+# height to the parent, so resizing never needs access to the CRM's origin.
+FRAME_RESIZE = """(() => {
+  const report = () => {
+    const body = document.body;
+    const height = Math.ceil(Math.max(body.scrollHeight, body.getBoundingClientRect().height));
+    parent.postMessage({type: "crm-mail-height", height}, "*");
+  };
+  addEventListener("message", event => {
+    if (event.source === parent && event.data === "crm-mail-measure") report();
+  });
+  addEventListener("load", report);
+  if (window.ResizeObserver) new ResizeObserver(report).observe(document.body);
+  report();
+})();"""
+FRAME_RESIZE_HASH = base64.b64encode(hashlib.sha256(FRAME_RESIZE.encode("utf-8")).digest()).decode("ascii")
 
 
 def _style(css, allowed):
@@ -190,10 +209,15 @@ def letter_document(markup, inline_images, *, show_external=False):
     fragment = _clean(markup, reader=True, image=image_source)
     if not visible_image and not has_text(fragment):
         return "", external
+    return _reader_frame(fragment, css, show_external), external
+
+
+def _reader_frame(fragment, css, show_external):
+    """Wrap already sanitized content in the isolated reader document."""
     images = "data: https:" if show_external else "data:"
-    policy = f"default-src 'none'; style-src 'unsafe-inline'; img-src {images}; form-action 'none'; base-uri 'none'"
-    document = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
-                f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
-                '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">'
-                f"<style>{FRAME_CSS}{css}</style></head><body>{fragment}</body></html>")
-    return document, external
+    policy = (f"default-src 'none'; script-src 'sha256-{FRAME_RESIZE_HASH}'; "
+              f"style-src 'unsafe-inline'; img-src {images}; form-action 'none'; base-uri 'none'")
+    return ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
+            '<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            f"<style>{FRAME_CSS}{css}</style></head><body>{fragment}<script>{FRAME_RESIZE}</script></body></html>")

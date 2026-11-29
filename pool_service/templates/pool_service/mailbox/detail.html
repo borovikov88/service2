@@ -8,8 +8,8 @@
 {% if letter.copies %}<dt>Копия</dt><dd>{{ letter.copies|join:", " }}</dd>{% endif %}
 <dt>Дата</dt><dd>{{ letter.sent_at|date:"d.m.Y H:i" }}</dd>{% if link %}<dt>{{ link.kind }}</dt><dd><a href="{{ link.url }}">{{ link.title }}</a></dd>{% endif %}</dl>
 {% if error %}<p role="status">{{ error }}</p>{% endif %}{% if letter.body_loaded %}
-{% if external_images and not show_images %}<a class="mail-show-images" href="?org_id={{ org.pk }}&amp;images=1">Показать внешние изображения</a>{% endif %}
-{% if rich_document %}<iframe class="mail-html-reader" title="Содержимое письма" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" srcdoc="{{ rich_document }}"></iframe>
+{% if external_images %}{% if show_images %}<a class="mail-show-images" href="?org_id={{ org.pk }}&amp;images=0">Скрыть внешние изображения</a>{% else %}<a class="mail-show-images" href="?org_id={{ org.pk }}&amp;images=1">Показать внешние изображения</a>{% endif %}{% endif %}
+{% if rich_document %}<iframe class="mail-html-reader" title="Содержимое письма" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" credentialless referrerpolicy="no-referrer" srcdoc="{{ rich_document }}"></iframe>
 {% elif letter.body %}<div class="mail-body">{{ letter.body|urlize }}</div>{% elif not letter.attachments and not external_images %}<p class="text-muted">В письме нет текста или файлов для скачивания.</p>{% endif %}{% elif not error %}<p>Для загрузки текста подключите ящик в настройках.</p>{% endif %}
 {% if letter.attachments %}<h3><svg class="mail-symbol" aria-hidden="true"><use href="#mail-icon-clip"></use></svg> Вложения</h3><ul class="mail-files">{% for file in letter.attachments %}<li><a href="{% url 'crm_mail_attachment' letter.pk file.index %}?org_id={{ org.pk }}">{{ file.name }}</a></li>{% endfor %}</ul>{% endif %}
 {% endblock %}

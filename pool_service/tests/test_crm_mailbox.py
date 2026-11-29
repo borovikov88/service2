@@ -487,7 +487,7 @@ class MailboxTests(LeadFixture, TestCase):
             detail = self.http.get(self.url("_detail", record.pk))
             self.assertContains(detail, "Price")
             self.assertNotContains(detail, "secretScript")
-            self.assertNotContains(detail, "images.example.org")
+            self.assertIn('src="https://images.example.org/track"', detail.context["rich_document"])
             record.refresh_from_db()
             response = self.http.get(self.url("_attachment", record.pk, record.attachments[0]["index"]))
             self.assertEqual(response.content, b"synthetic-data")
@@ -513,7 +513,7 @@ class MailboxTests(LeadFixture, TestCase):
             detail = self.http.get(self.url("_detail", letter.pk))
             self.assertIn('href="https://example.org/tenders"', detail.context["rich_document"])
             self.assertNotContains(detail, "data:text/plain,hidden")
-            self.assertNotContains(detail, "images.example.org")
+            self.assertIn('src="https://images.example.org/track"', detail.context["rich_document"])
             self.assertContains(detail, "Выписка.pdf")
             self.http.get(self.url("_detail", letter.pk))
             fetch.assert_called_once()
@@ -540,7 +540,7 @@ class MailboxTests(LeadFixture, TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertFalse(MailReadReceipt.objects.filter(letter=letter, user=self.user).exists())
 
-    def test_rich_letter_styles_cid_files_and_external_image_consent(self):
+    def test_opened_letter_loads_embedded_and_external_images_without_storing_image_data(self):
         letter = self.letter()
         source = message()
         source.add_alternative(
@@ -552,17 +552,22 @@ class MailboxTests(LeadFixture, TestCase):
         png = BytesIO()
         Image.new("RGB", (2, 2)).save(png, format="PNG")
         source.get_body(preferencelist=("html",)).add_related(png.getvalue(), maintype="image", subtype="png", cid="<mark>")
-        with patch.object(imap, "raw_message", return_value=source.as_bytes()):
+        with patch.object(imap, "raw_message", return_value=source.as_bytes()) as fetch:
             reader = self.http.get(self.url("_detail", letter.pk)).context["rich_document"]
+            fetch.assert_called_once()
             self.assertIn(".total{color:#155677}", reader)
             self.assertIn('class="total"', reader)
             self.assertIn('src="data:image/png;base64,', reader)
-            self.assertNotIn("images.example.org", reader)
-            allowed = self.http.get(self.url("_detail", letter.pk) + "&images=1").context["rich_document"]
-            self.assertIn('src="https://images.example.org/banner.png"', allowed)
-            self.assertNotIn("style.png", allowed)
+            self.assertIn('src="https://images.example.org/banner.png"', reader)
+            self.assertNotIn("style.png", reader)
+            fetch.reset_mock()
+            hidden = self.http.get(self.url("_detail", letter.pk) + "&images=0").context["rich_document"]
+            fetch.assert_called_once()
+            self.assertIn('src="data:image/png;base64,', hidden)
+            self.assertNotIn("images.example.org", hidden)
         letter.refresh_from_db()
         self.assertNotIn("base64", letter.body_html)
+        self.assertIn('src="cid:mark"', letter.body_html)
         self.assertIn("Итого", letter.body)
 
     def test_plain_form_preserves_unchanged_formatted_signature(self):
@@ -591,11 +596,11 @@ class MailboxTests(LeadFixture, TestCase):
         source.add_alternative('<img src="https://images.example.org/offer.png" alt="Предложение">', subtype="html")
         with patch.object(imap, "raw_message", return_value=source.as_bytes()):
             detail = self.http.get(self.url("_detail", letter.pk))
-            self.assertContains(detail, "Срок действия предложения до пятницы")
-            self.assertContains(detail, "Показать внешние изображения")
-            self.assertFalse(detail.context["rich_document"])
-            opted = self.http.get(self.url("_detail", letter.pk) + "&images=1")
-            self.assertIn('src="https://images.example.org/offer.png"', opted.context["rich_document"])
+            self.assertIn('src="https://images.example.org/offer.png"', detail.context["rich_document"])
+            hidden = self.http.get(self.url("_detail", letter.pk) + "&images=0")
+            self.assertContains(hidden, "Срок действия предложения до пятницы")
+            self.assertContains(hidden, "Показать внешние изображения")
+            self.assertFalse(hidden.context["rich_document"])
         uri = "data:image/png;base64,AA=="
         with patch("pool_service.services.mailbox_html.MAX_INLINE_URI_CHARS", len(uri) * 2):
             document, _ = letter_document('<img src="cid:logo">' * 5, {"logo": uri})

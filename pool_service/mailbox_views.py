@@ -431,7 +431,7 @@ def detail(request, pk):
             error = "Не удалось загрузить исходное письмо. Попробуйте обновить страницу позже."
     rich_document = ""
     external_images = False
-    show_images = request.GET.get("images") == "1"
+    show_images = request.GET.get("images", "1") == "1"
     if letter.body_html:
         images = {}
         if 'src="cid:' in letter.body_html.lower():

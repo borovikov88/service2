@@ -72,9 +72,10 @@ class MailRowBrowserTests(StaticLiveServerTestCase):
         receipt.set_content("Квитанция")
         receipt.add_alternative('<table><tr><td>Итого</td><td>100</td></tr></table>'
                                 '<a href="https://example.org/receipt">Открыть чек</a>'
-                                '<img src="https://images.example.org/banner.png" alt="Баннер">', subtype="html")
+                                '<img src="https://receipt-images.test/banner.png" alt="Баннер">', subtype="html")
         cache_content(letter, receipt.as_bytes())
-        fixture = {"base": self.live_server_url, "path": reverse("crm_mail_detail", args=[letter.pk]) + f"?org_id={org.pk}",
+        fixture = {"base": self.live_server_url, "inbox": reverse("crm_mail") + f"?org_id={org.pk}",
+                   "path": reverse("crm_mail_detail", args=[letter.pk]) + f"?org_id={org.pk}",
                    "name": settings.SESSION_COOKIE_NAME, "session": self.client.cookies[settings.SESSION_COOKIE_NAME].value}
         smtp = MagicMock()
         smtp.sendmail.return_value = {}
