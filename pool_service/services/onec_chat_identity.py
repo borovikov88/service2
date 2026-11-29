@@ -55,13 +55,17 @@ def _current(authenticated):
 
 def binding(authenticated, metadata):
     current = _current(authenticated)
+    return _binding_hash(current.grant.pk, metadata)
+
+
+def _binding_hash(grant_id, metadata):
     if not isinstance(metadata, dict):
         raise WriteError("ChatGPT не передал идентификатор беседы. Запись из этого клиента недоступна.")
     values = [metadata.get(k) for k in ("openai/session", "openai/subject")]
     if any(not isinstance(v, str) or not v or len(v) > 512 or v.strip() != v
            or any(ord(c) < 32 for c in v) for v in values):
         raise WriteError("ChatGPT не передал идентификатор беседы. Запись из этого клиента недоступна.")
-    data = json.dumps([current.grant.pk, drafts.target_organization(), *values], separators=(",", ":"))
+    data = json.dumps([grant_id, drafts.target_organization(), *values], separators=(",", ":"))
     return salted_hmac(SALT + "-binding", data, algorithm="sha256").hexdigest()
 
 
@@ -98,11 +102,16 @@ def validate(actor, request_row=None):
         raise drafts.DraftUnavailable
     current = _current(actor.authenticated)
     row = OneCChatIdentity.objects.select_related("user").filter(
-        pk=actor.identity_id, grant_id=current.grant.pk, binding_hash=actor.binding_hash,
+        pk=actor.identity_id, binding_hash=actor.binding_hash,
         organization_id=drafts.target_organization(), confirmed_at__isnull=False, revoked_at__isnull=True,
     ).first()
     if not row or not drafts.is_staff_member(row.user_id, row.organization_id):
         raise drafts.DraftUnavailable
+    if row.grant_id != current.grant.pk:
+        from .onec_chat_oauth import bridged_identity
+        bridge = bridged_identity(current)
+        if bridge is None or bridge.pk != row.pk:
+            raise drafts.DraftUnavailable
     author, _ = mapped_author(row.user_id, row.organization_id)
     if str(row.author_ref) != author or row.connection_binding != binding_key(integration_config()):
         raise WriteError("Привязка автора или подключение 1С изменились. Нужен новый чат с подтверждением личности.")
@@ -114,8 +123,14 @@ def validate(actor, request_row=None):
 
 @transaction.atomic
 def begin(authenticated, metadata):
-    key = binding(authenticated, metadata)
     current = _current(authenticated)
+    key = _binding_hash(current.grant.pk, metadata)
+    from .onec_chat_oauth import bridged_identity
+    bridge = bridged_identity(current)
+    if bridge is not None and bridge.binding_hash == _binding_hash(bridge.grant_id, metadata):
+        actor = ChatActor(authenticated, bridge.pk, bridge.binding_hash)
+        validate(actor)
+        return bridge, actor
     now = timezone.now()
     # Serialize creation and bound pending challenges for this connection.
     type(current.grant).objects.select_for_update().get(pk=current.grant.pk)

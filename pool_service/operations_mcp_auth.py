@@ -261,7 +261,13 @@ def _normalize_scopes(value, *, require_read=True, policy=OPERATIONS):
         raise OperationsMcpOAuthError("invalid_scope", "Некорректный OAuth scope.")
     else:
         values = {item for item in value.split() if item}
-    if not values or not values.issubset({policy.scope, OFFLINE_ACCESS_SCOPE}):
+    allowed = {policy.scope, OFFLINE_ACCESS_SCOPE}
+    if policy == ONEC_DRAFTS:
+        from pool_service.services.onec_chat_oauth import MAX_CONTEXT_SCOPES, valid_scope_syntax
+        extra = values - allowed
+        if len(extra) <= MAX_CONTEXT_SCOPES and all(valid_scope_syntax(s) for s in extra):
+            allowed |= extra
+    if not values or not values.issubset(allowed):
         raise OperationsMcpOAuthError("invalid_scope", "Запрошен неподдерживаемый OAuth scope.")
     if require_read and policy.scope not in values:
         raise OperationsMcpOAuthError(
@@ -391,7 +397,7 @@ def validate_authorization_request(params, policy=OPERATIONS):
     organization = target_organization(policy)
     if not client.principal.organization_scopes.filter(organization=organization).exists():
         raise OperationsMcpOAuthError("access_denied", "Operations principal не имеет target scope.", status=403)
-    return {
+    authorization = {
         "client": client,
         "state": state,
         "redirect_uri": params["redirect_uri"],
@@ -400,6 +406,10 @@ def validate_authorization_request(params, policy=OPERATIONS):
         "code_challenge": challenge,
         "organization_id": organization.id,
     }
+    if policy == ONEC_DRAFTS:
+        from pool_service.services.onec_chat_oauth import select_pending
+        select_pending(authorization)
+    return authorization
 
 
 def authorization_is_allowed(user, client, policy=OPERATIONS):
@@ -436,6 +446,14 @@ def _revoke_operations_grants(queryset, *, now, reason):
 
 
 def issue_authorization_code(*, authorization, user, policy=OPERATIONS):
+    if policy == ONEC_DRAFTS and authorization.get("chat_scope"):
+        from pool_service.services.onec_chat_oauth import approve
+        return approve(authorization, user, lambda: _issue_authorization_code(
+            authorization=authorization, user=user, policy=policy))
+    return _issue_authorization_code(authorization=authorization, user=user, policy=policy)
+
+
+def _issue_authorization_code(*, authorization, user, policy=OPERATIONS):
     client = authorization["client"]
     if authorization["resource"] != resource_url(policy) or not authorization_is_allowed(user, client, policy):
         raise OperationsMcpOAuthError(

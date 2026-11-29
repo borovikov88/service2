@@ -1777,7 +1777,7 @@ _CONSENT_BINDING_SALT = "service2.operations-mcp.consent.v1"
 _CONSENT_BINDING_MAX_AGE = 600
 
 
-def _consent_binding(authorization):
+def _consent_binding(authorization, user=None):
     return signing.dumps(
         {
             "organization_id": authorization["organization_id"],
@@ -1787,13 +1787,14 @@ def _consent_binding(authorization):
             "redirect_uri": authorization["redirect_uri"],
             "code_challenge": authorization["code_challenge"],
             "scopes": sorted(authorization["scopes"]),
+            **({"user_id": user.pk} if authorization.get("chat_scope") else {}),
         },
         salt=_CONSENT_BINDING_SALT,
         compress=True,
     )
 
 
-def _validate_consent_binding(value, authorization):
+def _validate_consent_binding(value, authorization, user=None):
     if not isinstance(value, str) or not value:
         return False
     try:
@@ -1812,6 +1813,7 @@ def _validate_consent_binding(value, authorization):
         "redirect_uri": authorization["redirect_uri"],
         "code_challenge": authorization["code_challenge"],
         "scopes": sorted(authorization["scopes"]),
+        **({"user_id": user.pk} if authorization.get("chat_scope") else {}),
     }
     return bound == expected
 
@@ -1842,8 +1844,18 @@ def operations_oauth_authorize(request, policy=OPERATIONS):
             )
         )
 
+    display_name = ""
+    if authorization.get("chat_scope"):
+        from pool_service.services.onec_chat_identity import mapped_author
+        from pool_service.services.onec_write_connection import WriteError
+        try:
+            _author, display_name = mapped_author(request.user.pk, authorization["organization_id"])
+        except WriteError:
+            return transport._no_store(redirect(authorization_redirect_uri(
+                authorization["redirect_uri"], state=authorization["state"], error="access_denied")))
+
     if request.method == "GET":
-        return transport._no_store(
+        response = transport._no_store(
             render(
                 request,
                 "pool_service/operations_mcp/authorize.html",
@@ -1852,16 +1864,22 @@ def operations_oauth_authorize(request, policy=OPERATIONS):
                     "organizations": scoped_organizations(client, policy),
                     "onec_drafts": policy == ONEC_DRAFTS,
                     "onec_chat_identity": policy == ONEC_DRAFTS and getattr(settings, "ONEC_MCP_CHAT_IDENTITY_ENABLED", False),
+                    "chat_consent": bool(authorization.get("chat_scope")),
+                    "display_name": display_name,
                     "scope": " ".join(authorization["scopes"]),
                     "oauth_params": params,
-                    "consent_binding": _consent_binding(authorization),
+                    "consent_binding": _consent_binding(authorization, request.user),
                 },
             )
         )
+        if authorization.get("chat_scope"):
+            response["Referrer-Policy"] = "same-origin"
+        return response
 
     if request.method == "POST" and not _validate_consent_binding(
         request.POST.get("consent_binding"),
         authorization,
+        request.user,
     ):
         return transport._no_store(
             redirect(
