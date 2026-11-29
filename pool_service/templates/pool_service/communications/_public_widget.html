@@ -1,0 +1,49 @@
+<div id="rovik-chat" hidden>
+  <section class="rovik-chat-invitation" data-chat-invitation aria-label="Приветствие консультанта" hidden>
+    <button class="rovik-chat-close rovik-chat-dismiss" type="button" data-chat-dismiss aria-label="Закрыть приветствие">×</button>
+    <strong>{{ title }}</strong>
+    <p>{{ greeting }}</p>
+    <button class="rovik-chat-primary" type="button" data-chat-open>Написать консультанту</button>
+  </section>
+
+  <section class="rovik-chat-options" id="rovik-chat-options" data-chat-options aria-labelledby="rovik-chat-options-title" hidden>
+    <button class="rovik-chat-close rovik-chat-dismiss" type="button" data-chat-options-close aria-label="Закрыть выбор способа связи">×</button>
+    <strong id="rovik-chat-options-title">Как вам удобнее написать?</strong>
+    <div class="rovik-chat-options-actions">
+      <button class="rovik-chat-primary" type="button" data-chat-site>Написать на сайте</button>
+      {% if max_url %}<a class="rovik-chat-primary rovik-chat-secondary" href="{{ max_url }}" target="_blank" rel="noopener noreferrer" data-chat-max>Написать в MAX</a>{% endif %}
+    </div>
+  </section>
+
+  <section class="rovik-chat-panel" id="rovik-chat-conversation" data-chat-panel aria-labelledby="rovik-chat-title" hidden>
+    <header class="rovik-chat-header">
+      <strong id="rovik-chat-title">{{ title }}</strong>
+      <button class="rovik-chat-close" type="button" data-chat-collapse aria-label="Свернуть чат">−</button>
+    </header>
+
+    <div class="rovik-chat-content">
+      <div class="rovik-chat-log" data-chat-log role="log" aria-label="История чата" aria-live="polite">
+        <div class="rovik-chat-bubble"><p>{{ greeting }}</p></div>
+      </div>
+      <form class="rovik-chat-contact" data-chat-contact autocomplete="off" hidden>
+        <label for="rovik-chat-contact-input" data-chat-contact-label>Как вас зовут?</label>
+        <div class="rovik-chat-fields">
+          <input id="rovik-chat-contact-input" type="text" data-chat-contact-input maxlength="80" aria-describedby="rovik-chat-contact-error">
+          <button class="rovik-chat-primary" type="submit" data-chat-contact-next>Далее</button>
+        </div>
+        <p class="rovik-chat-error" id="rovik-chat-contact-error" data-chat-contact-error role="alert" hidden></p>
+      </form>
+      <form class="rovik-chat-fields" data-chat-send autocomplete="off">
+        <textarea data-chat-draft aria-label="Ваше сообщение" placeholder="Напишите ваш вопрос…" rows="2" maxlength="1600"></textarea>
+        <button class="rovik-chat-primary" type="submit" data-chat-submit>Отправить</button>
+      </form>
+      <p class="rovik-chat-status" data-chat-status role="status"></p>
+    </div>
+  </section>
+
+  <button class="rovik-chat-launcher" type="button" data-chat-launcher aria-label="Открыть чат консультанта" aria-controls="rovik-chat-options rovik-chat-conversation" aria-expanded="false">
+    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.9-.9L3.5 20.5l1.4-4.6a8.5 8.5 0 1 1 15.6-4.4Z"/>
+    </svg>
+  </button>
+</div>

@@ -4,6 +4,7 @@
   {% else %}<strong>{{ conversation.display_name }}</strong>{% endif %}
   {% if conversation.external_chat_url %}<a class="conversation-source-link" href="{{ conversation.external_chat_url }}" target="_blank" rel="noopener noreferrer">Avito <span aria-hidden="true">↗</span></a>{% endif %}
 </div>
+{% if conversation.connection.channel.kind == "website" and conversation.connection.settings.site_widget %}<div class="small text-muted">{{ conversation.connection.name }} · {{ conversation.connection.settings.site_widget.origin }}</div>{% endif %}
 {% if conversation.client_card_url and conversation.client.phone %}<div class="small text-muted">{{ conversation.client.phone }}</div>{% elif conversation.participant_phone %}<div class="small text-muted">{{ conversation.participant_phone }}</div>{% endif %}
 
 {% if conversation.connection.pk == 4 and conversation.connection.external_id == "446312402" %}
