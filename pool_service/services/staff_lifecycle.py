@@ -86,6 +86,7 @@ def dismiss_employee(*, actor, employee_id, expected_updated_at, dismissed_at=No
     from pool_service.crm_commercial_models import CrmEvent
     from .crm_assignment_notifications import notify_assignment
     counts = {}
+    reassigned_leads = []
     for key, field in [('leads', 'assignee'), ('deals', 'manager')]:
         count = 0
         for card in preview[key].select_for_update().order_by('pk'):
@@ -98,6 +99,8 @@ def dismiss_employee(*, actor, employee_id, expected_updated_at, dismissed_at=No
             old_revision = card.revision
             card.revision += 1
             card.save()
+            if key == "leads":
+                reassigned_leads.append(card.pk)
             event = CrmEvent.objects.create(organization=org, actor=actor,
                 **{'lead' if key == 'leads' else 'deal': card}, event_type='staff.reassigned',
                 safe_diff={field + '_id': {'before': before, 'after': recipient.pk if recipient else None},
@@ -145,6 +148,13 @@ def dismiss_employee(*, actor, employee_id, expected_updated_at, dismissed_at=No
             session_ids = [s.pk for s in Session.objects.filter(expire_date__gt=timezone.now()).iterator(chunk_size=200)
                            if str(s.get_decoded().get('_auth_user_id')) == str(user.pk)]
             Session.objects.filter(pk__in=session_ids).delete()
+        from pool_service.crm_commercial_models import CrmLead
+        from .site_callbacks import pending_requests, sync_callback_responsibles
+        affected = pending_requests(org).filter(
+            Q(callback_lead_id__in=reassigned_leads) | Q(callback_task__responsibles__id=employee.user_id)
+        ).values("callback_lead_id")
+        for lead in CrmLead.objects.filter(organization=org, pk__in=affected).order_by("pk"):
+            sync_callback_responsibles(lead)
     return employee
 
 

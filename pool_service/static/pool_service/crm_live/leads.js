@@ -887,7 +887,10 @@
         link.href = callback.url;
         next.append(link);
       }
-      if(lead.can_take){
+      if (lead.can_take && lead.callbacks?.length && !lead.next_action) {
+        const callback = lead.callbacks[0];
+        primaryActions.append(button("Взять в работу", () => submit(next, "lead.take", lead, {callback_task_id:callback.id}), !lead.can_qualify));
+      } else if(lead.can_take){
         const take=el("details","lead-take-form");take.append(el("summary","","Взять в работу"));next.append(take);
         primaryActions.append(button("Взять в работу",()=>{take.open=true;take.scrollIntoView({block:"nearest"});take.querySelector("input")?.focus();},!lead.can_qualify));
         const form=makeForm(take,"Запланируйте действие","");

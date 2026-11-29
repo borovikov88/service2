@@ -19,7 +19,7 @@ def pending_requests(organization):
         conversation__connection__channel__organization=organization,
         conversation__connection__channel__kind=CommunicationChannel.KIND_SITE_CALLBACK,
         callback_lead__organization=organization, callback_task__organization=organization,
-        callback_task__is_archived=False,
+        callback_task__is_archived=False, callback_task__commercial_deal_link__isnull=True,
     ).exclude(callback_task__status__in=(ServiceTask.STATUS_DONE, ServiceTask.STATUS_CANCELLED))
 
 
@@ -32,12 +32,13 @@ def _recipients(lead):
     from .customer_reminders import eligible_users
     users = eligible_users(lead.organization)
     if lead.assignee_id:
-        candidates = users.filter(pk=lead.assignee_id)
-    else:
-        candidates = users.filter(organizationaccess__organization_id=lead.organization_id,
-                                  organizationaccess__role="manager")
+        assignee = users.filter(pk=lead.assignee_id).first()
+        if assignee and can_read_lead(assignee, lead.organization, lead):
+            return [assignee]
+    candidates = users.filter(organizationaccess__organization_id=lead.organization_id,
+                              organizationaccess__role="manager")
     recipients = [user for user in candidates.distinct() if can_read_lead(user, lead.organization, lead)]
-    if recipients or lead.assignee_id:
+    if recipients:
         return recipients
     owners = users.filter(organizationaccess__organization_id=lead.organization_id, organizationaccess__role="owner")
     return [user for user in owners.distinct() if can_read_lead(user, lead.organization, lead)]
@@ -58,6 +59,26 @@ def _push_callback(receipt_id, recipient_ids):
     notify_users(users, organization=lead.organization, title="Заявка с основного сайта",
                  message=f"Перезвонить по заявке в лиде №{lead.pk}.", action_url=callback_url(lead),
                  kind="task_assignment", send_in_app=False, send_push=True)
+
+
+def adopt_callback(lead, task, actor):
+    from django.core.exceptions import ValidationError
+    from pool_service.crm_commercial_models import CrmLeadTaskLink
+    from .task_feedback_permissions import lock_feedback_actor
+    if (not task or lead.next_task_id or not open_callback_tasks(lead).filter(pk=task.pk).exists()
+            or not task.due_at or task.source_type != ServiceTask.SOURCE_SYSTEM
+            or task.task_type != ServiceTask.TYPE_CRM_FOLLOWUP
+            or CrmLeadTaskLink.objects.filter(task=task).exists()):
+        raise ValidationError("Задача обратного звонка изменилась. Обновите карточку.")
+    lock_feedback_actor(task, actor)
+    task.client_id = lead.client_id
+    task.primary_responsible = actor
+    task.payload_json = {**task.payload_json, "crm_lead": {"lead_id": lead.pk}}
+    task.save(update_fields=["client", "primary_responsible", "payload_json", "updated_at"])
+    task.responsibles.set([actor])
+    CrmLeadTaskLink.objects.create(organization_id=lead.organization_id, lead=lead, task=task, created_by=actor)
+    lead.next_task = task
+    return task
 
 
 def sync_callback_responsibles(lead):

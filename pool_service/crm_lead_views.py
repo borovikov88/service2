@@ -150,8 +150,8 @@ def _serialize(lead, user, capabilities, *, detail=False, conversion=False, visi
                 row[key]['url'] = reverse('client_detail', args=[row[key]['id']])
     if detail:
         from .services.site_callbacks import open_callback_tasks
-        tasks = readable_tasks(open_callback_tasks(lead).order_by("pk"), user)
-        row["callbacks"] = [{"title": item.title, "url": reverse("task_edit", args=[item.pk])}
+        tasks = readable_tasks(open_callback_tasks(lead).exclude(pk=lead.next_task_id).order_by("pk"), user)
+        row["callbacks"] = [{"id": item.pk, "title": item.title, "url": reverse("task_edit", args=[item.pk])}
                             for item in tasks]
     if lead.next_task_id:
         task = (visible_tasks or {}).get(lead.next_task_id)

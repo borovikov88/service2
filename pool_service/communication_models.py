@@ -400,7 +400,7 @@ class WebsiteRequest(models.Model):
     callback_lead = models.ForeignKey("pool_service.CrmLead", null=True, blank=True,
         on_delete=models.PROTECT, related_name="site_callbacks")
     callback_task = models.ForeignKey("pool_service.ServiceTask", null=True, blank=True,
-        on_delete=models.PROTECT, related_name="site_callbacks")
+        on_delete=models.SET_NULL, related_name="site_callbacks")
     conversation = models.OneToOneField(Conversation, on_delete=models.CASCADE, related_name="website_request")
     service = models.CharField(max_length=255, blank=True)
     delivery = models.CharField(max_length=255, blank=True)

@@ -219,8 +219,6 @@ def website_request_create(request, public_id):
 @require_POST
 @transaction.atomic
 def site_callback_create(request, public_id):
-    from django.core.exceptions import ValidationError
-    from django.core.validators import validate_email
     from uuid import UUID
     import re
     from pool_service.phone_utils import normalize_phone
@@ -244,11 +242,11 @@ def site_callback_create(request, public_id):
         comment = _text(data, "comment", 2000)
         if not re.fullmatch(r"[+0-9 ().-]+", phone) or not normalize_phone(phone):
             raise ValueError("invalid_phone")
-        if email:
-            validate_email(email)
+        if "\r" in email or "\n" in email:
+            raise ValueError("invalid_email")
         if not page.startswith("/") or page.startswith("//") or any(c in page for c in ("?", "#", "\\", "\n", "\r")):
             raise ValueError("invalid_page")
-    except (ValidationError, ValueError):
+    except ValueError:
         return _error("invalid_callback")
     phone = canonical_phone_value(phone)
     body = "\n".join(x for x in (

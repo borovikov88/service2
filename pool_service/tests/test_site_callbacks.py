@@ -92,3 +92,36 @@ class SiteCallbackTests(LeadIntakeFixture, TestCase):
         self.assertTrue(can_read_lead(self.user, self.org, lead))
         self.assertEqual(len(source_metadata(user=self.user, organization=self.org, lead=lead)), 1)
         self.assertEqual(Notification.objects.filter(user=self.user, kind="task_assignment").count(), 1)
+
+    def test_taking_callback_reuses_native_task_and_keeps_source_visible(self):
+        from pool_service.services.crm_lead_commands import execute_lead_command
+        from pool_service.crm_commercial_models import CrmLeadTaskLink
+        self.assertEqual(self.send(dict(self.data, email="fixture..person@example.test")).status_code, 201)
+        self.deliver()
+        lead, task = CrmLead.objects.get(), ServiceTask.objects.get()
+        args = dict(actor=self.user, organization=self.org, operation_key=str(uuid4()), command_type="lead.take",
+                    subject_id=lead.pk, expected_revision=lead.revision, changes={"callback_task_id": task.pk})
+        execute_lead_command(**args)
+        execute_lead_command(**args)
+        lead.refresh_from_db()
+        task.refresh_from_db()
+        self.assertEqual(lead.assignee_id, self.user.pk)
+        self.assertEqual(lead.next_task_id, task.pk)
+        self.assertFalse(lead.needs_review)
+        self.assertEqual(task.primary_responsible_id, self.user.pk)
+        self.assertEqual(ServiceTask.objects.count(), 1)
+        self.assertEqual(CrmLeadTaskLink.objects.get().task_id, task.pk)
+        self.assertIn("callback", [w.kind for w in work_items(self.org)])
+
+    def test_anonymous_name_is_only_request_evidence(self):
+        from pool_service.client_crm_models import ClientCRMProfile
+        from pool_service.models import Client
+        person = Client.objects.create(organization=self.org, client_type="private",
+                                       name="Directory fixture", phone=self.data["phone"])
+        ClientCRMProfile.objects.create(client=person, source=ClientCRMProfile.SOURCE_COMMUNICATIONS,
+            is_preliminary=True, communication_data={"applied_name": person.name, "name_source": "provider"})
+        self.assertEqual(self.send().status_code, 201)
+        self.deliver()
+        person.refresh_from_db()
+        self.assertEqual(person.name, "Directory fixture")
+        self.assertEqual(CrmLead.objects.get().contact_id, person.pk)

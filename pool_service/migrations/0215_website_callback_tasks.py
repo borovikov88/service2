@@ -19,7 +19,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='websiterequest',
             name='callback_task',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='site_callbacks', to='pool_service.servicetask'),
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='site_callbacks', to='pool_service.servicetask'),
         ),
         migrations.AlterField(
             model_name='communicationchannel',
