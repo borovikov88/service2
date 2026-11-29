@@ -96,6 +96,8 @@ def confirm_identity(request, token):
         "display_name": display_name, "done": done, "message": message,
         "account_binding": signing.dumps([str(row.pk), str(row.challenge_nonce), request.user.pk], salt=identity.SALT + "-account"),
     })
-    response["Referrer-Policy"] = "no-referrer"
+    # HTTPS form posts without Origin still need a same-origin Referer for
+    # Django's CSRF check. Never send the signed path to external origins.
+    response["Referrer-Policy"] = "same-origin"
     response["X-Frame-Options"] = "DENY"
     return response
