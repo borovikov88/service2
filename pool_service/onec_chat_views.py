@@ -1,5 +1,5 @@
 """Small identity-only page and ChatGPT component; no pending business action runs here."""
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from django.contrib.auth.views import redirect_to_login
 from django.core import signing
@@ -12,10 +12,21 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 from pool_service.services import onec_chat_identity as identity
+from pool_service.operations_mcp_auth import issuer_url
 from pool_service.services.onec_draft_requests import DraftUnavailable, is_staff_member
 from pool_service.services.onec_write_connection import WriteError
 
 WIDGET_URI = "ui://rovik/onec-chat-identity-v1.html"
+
+
+def confirmation_origin():
+    """Reuse the browser session on the shared OAuth login host."""
+    issuer = urlsplit(issuer_url())
+    return urlunsplit((issuer.scheme, issuer.netloc, "", "", ""))
+
+
+def confirmation_url(token):
+    return confirmation_origin() + reverse("onec_chat_confirm", kwargs={"token": token})
 
 
 def return_url(value):
@@ -42,6 +53,16 @@ def confirm_identity(request, token):
             raise DraftUnavailable
     except DraftUnavailable:
         raise Http404 from None
+    if request.method == "GET" and request.get_host().lower() != urlsplit(confirmation_origin()).netloc:
+        # Old buttons may still point at the MCP resource host. Keep only the
+        # validated host callback when moving them to the existing login session.
+        destination = confirmation_url(token)
+        callback = return_url(request.GET.get("redirectUrl"))
+        if callback:
+            destination += "?" + urlencode({"redirectUrl": callback})
+        response = redirect(destination)
+        response["Referrer-Policy"] = "no-referrer"
+        return response
     key = "onec-chat-return:" + salted_hmac("onec-return", token).hexdigest()
     if request.method == "GET":
         destination = return_url(request.GET.get("redirectUrl"))

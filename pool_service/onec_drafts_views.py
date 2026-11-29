@@ -20,7 +20,7 @@ from pool_service.services import onec_write_requests as writes
 from pool_service.services.onec_write_connection import WriteError
 from pool_service.services.onec_draft_intent import InvalidIntent
 from pool_service.services import onec_chat_identity as chat_identity
-from pool_service.onec_chat_views import WIDGET_URI
+from pool_service.onec_chat_views import WIDGET_URI, confirmation_origin, confirmation_url
 
 
 def _obj(properties, required):
@@ -107,7 +107,7 @@ def _connected_call(request, tool, arguments, authenticated, metadata=None):
         if chat_identity.enabled():
             identity, actor = chat_identity.begin(authenticated, metadata)
             if not actor:
-                url = _review_url(request, "onec_chat_confirm", token=chat_identity.confirmation_token(identity))
+                url = confirmation_url(chat_identity.confirmation_token(identity))
                 return {**_result("Подтвердите личность для этого чата кнопкой приложения. После возвращения продолжим согласование здесь."),
                     "structuredContent": {"status": "identity_required"},
                     "_meta": {"confirmation_url": url, "openai/outputTemplate": WIDGET_URI}}
@@ -221,7 +221,7 @@ def onec_drafts_mcp(request):
             "text": render_to_string("onec_drafts/chat_identity_widget.html"),
             "_meta": {"openai/widgetDescription": "Одна кнопка подтверждения личности для текущего чата.",
                 "openai/widgetCSP": {"connect_domains": [], "resource_domains": [],
-                    "redirect_domains": [request.build_absolute_uri("/").rstrip("/")]}}}]})
+                    "redirect_domains": [confirmation_origin()]}}}]})
     if method == "tools/list":
         return reply({"tools": _connected_tools() if connected else _tools(request)})
     if method != "tools/call":
