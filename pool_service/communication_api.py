@@ -43,10 +43,10 @@ def _error(message, status=400):
 
 
 @sensitive_variables("authorization", "token")
-def _connection(request, public_id):
+def _connection(request, public_id, kind=CommunicationChannel.KIND_WEBSITE):
     authorization = request.headers.get("Authorization", "")
     token = authorization[7:] if authorization.startswith("Bearer ") else ""
-    return _authenticated_message_connection(request, public_id, CommunicationChannel.KIND_WEBSITE, token)
+    return _authenticated_message_connection(request, public_id, kind, token)
 
 
 @sensitive_variables("token")
@@ -213,6 +213,54 @@ def website_request_create(request, public_id):
         defaults={"service": service, "delivery": delivery, "address": address, "comment": comment, "submitted_at": timezone.now()},
     )
     return JsonResponse({"request_id": website_request.pk, "conversation_id": str(message.conversation.uuid), "created": created}, status=201 if created else 200)
+
+
+@csrf_exempt
+@require_POST
+@transaction.atomic
+def site_callback_create(request, public_id):
+    from uuid import UUID
+    import re
+    from pool_service.phone_utils import normalize_phone
+    from pool_service.crm_commercial_models import CrmIntakeActivation
+
+    connection = _connection(request, public_id, CommunicationChannel.KIND_SITE_CALLBACK)
+    if not connection:
+        return _error("unauthorized", 401)
+    org = connection.channel.organization
+    if not (org.crm_v2_read and org.crm_v2_write and org.crm_intake_process
+            and CrmIntakeActivation.objects.filter(organization=org, starts_at__lte=timezone.now()).exists()):
+        return _error("intake_unavailable", 503)
+    try:
+        data = _payload(request)
+        event_id = UUID(_identifier(data, "request_id", 36))
+        name = _text(data, "name", 255, required=True)
+        phone = _text(data, "phone", 40, required=True)
+        service = _text(data, "service", 255, required=True)
+        email = _text(data, "email", 254)
+        page = _text(data, "page", 500, required=True)
+        comment = _text(data, "comment", 2000)
+        if not re.fullmatch(r"[+0-9 ().-]+", phone) or not normalize_phone(phone):
+            raise ValueError("invalid_phone")
+        if "\r" in email or "\n" in email:
+            raise ValueError("invalid_email")
+        if not page.startswith("/") or page.startswith("//") or any(c in page for c in ("?", "#", "\\", "\n", "\r")):
+            raise ValueError("invalid_page")
+    except ValueError:
+        return _error("invalid_callback")
+    phone = canonical_phone_value(phone)
+    body = "\n".join(x for x in (
+        f"Заявка с основного сайта · {service}", f"Страница: {page}", f"Имя: {name}",
+        f"Телефон: {phone}", f"Email: {email}" if email else "", comment,
+    ) if x)
+    key = f"callback:{event_id}"
+    message, created = receive_message(connection=connection, external_conversation_id=key,
+        participant_name=name, participant_phone=phone, body=body, external_message_id=key)
+    if message.body != body:
+        return _error("request_id_conflict", 409)
+    WebsiteRequest.objects.get_or_create(conversation=message.conversation,
+        defaults={"service": service, "comment": comment, "submitted_at": message.created_at})
+    return JsonResponse({"accepted": True, "request_id": str(event_id)}, status=201 if created else 200)
 
 
 @csrf_exempt

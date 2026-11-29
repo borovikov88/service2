@@ -5,7 +5,7 @@ from django.db import IntegrityError, transaction
 from django.urls import reverse
 from django.utils import timezone
 
-from pool_service.communication_models import CommunicationAccess, Conversation, ConversationMessage
+from pool_service.communication_models import CommunicationAccess, CommunicationChannel, Conversation, ConversationMessage
 from pool_service.models import Organization, OrganizationAccess
 from pool_service.services.notifications import notify_users
 
@@ -183,7 +183,7 @@ def receive_message(*, connection, external_conversation_id, participant_name, b
             conversation.status = Conversation.STATUS_NEW
     conversation.save(update_fields=["participant_name", "participant_phone", "provider_phone", "last_message_at", "status", "updated_at"])
     capture_client(conversation, body=body, message_id=message.pk, create=not message.intake_historical)
-    if message.intake_historical:
+    if message.intake_historical or connection.channel.kind == CommunicationChannel.KIND_SITE_CALLBACK:
         return message, True
     if connection.channel.kind == "avito" and not provider_context:
         from .communication_enrichment import start_client_enrichment_worker

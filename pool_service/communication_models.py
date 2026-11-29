@@ -16,10 +16,12 @@ from pool_service.storage import private_media_storage
 class CommunicationChannel(models.Model):
     KIND_AVITO = "avito"
     KIND_WEBSITE = "website"
+    KIND_SITE_CALLBACK = "site_callback"
     KIND_MEGAFON = "megafon"
     KIND_MAX = "max"
     MESSAGE_KINDS = (KIND_AVITO, KIND_WEBSITE, KIND_MAX)
-    KIND_CHOICES = [(KIND_AVITO, "Авито"), (KIND_WEBSITE, "Сайт"), (KIND_MEGAFON, "Мегафон"), (KIND_MAX, "MAX")]
+    INTAKE_MESSAGE_KINDS = (*MESSAGE_KINDS, KIND_SITE_CALLBACK)
+    KIND_CHOICES = [(KIND_SITE_CALLBACK, "Заявки основного сайта"), (KIND_AVITO, "Авито"), (KIND_WEBSITE, "Сайт"), (KIND_MEGAFON, "Мегафон"), (KIND_MAX, "MAX")]
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE, related_name="communication_channels")
     kind = models.CharField(max_length=24, choices=KIND_CHOICES)
     name = models.CharField(max_length=120)
@@ -395,6 +397,10 @@ class ConversationReadState(models.Model):
 
 
 class WebsiteRequest(models.Model):
+    callback_lead = models.ForeignKey("pool_service.CrmLead", null=True, blank=True,
+        on_delete=models.PROTECT, related_name="site_callbacks")
+    callback_task = models.ForeignKey("pool_service.ServiceTask", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="site_callbacks")
     conversation = models.OneToOneField(Conversation, on_delete=models.CASCADE, related_name="website_request")
     service = models.CharField(max_length=255, blank=True)
     delivery = models.CharField(max_length=255, blank=True)

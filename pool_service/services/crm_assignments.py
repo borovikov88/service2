@@ -245,6 +245,9 @@ def execute_assignment(*, actor, organization, operation_key, command_type, subj
         setattr(subject, field, recipient.pk)
         subject.revision += 1
         subject.save()
+        if kind == "lead":
+            from .site_callbacks import sync_callback_responsibles
+            sync_callback_responsibles(subject)
         command = CrmCommand.objects.create(organization=organization, actor=actor, operation_key=operation_key,
             command_type=command_type, payload_hash=digest)
         event = CrmEvent.objects.create(organization=organization, actor=actor, command=command,
