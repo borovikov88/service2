@@ -270,6 +270,7 @@ from .communication_api import (
     website_outbox,
     website_outbox_ack,
     website_request_create,
+    site_callback_create,
 )
 
 from .avito_improvement_views import service_improvement_proposals
@@ -309,6 +310,7 @@ urlpatterns = [
     path("api/communications/avito/<uuid:public_id>/<str:webhook_token>/webhook/", avito_webhook, name="avito_webhook"),
     path("api/communications/megafon/<uuid:public_id>/webhook/", megafon_webhook, name="megafon_webhook"),
     path("api/communications/website/<uuid:public_id>/chat/messages/", website_chat_message, name="website_chat_message"),
+    path("api/communications/site-callback/<uuid:public_id>/", site_callback_create, name="site_callback_create"),
     path("api/communications/website/<uuid:public_id>/requests/", website_request_create, name="website_request_create"),
     path("api/communications/website/<uuid:public_id>/chat/<str:session_id>/outbox/", website_outbox, name="website_chat_outbox"),
     path("api/communications/website/<uuid:public_id>/chat/<str:session_id>/outbox/ack/", website_outbox_ack, name="website_chat_outbox_ack"),

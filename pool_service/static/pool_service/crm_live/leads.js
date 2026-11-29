@@ -880,8 +880,13 @@
       if(person?.phone || lead.source?.phone)contact.append(el("p","",person?.phone || lead.source.phone));left.append(contact);
       let editor=null;
       if(lead.can_edit){editor=el("details","lead-panel lead-editor");editor.append(el("summary","","Изменить сведения"));editForm(editor,lead);primaryActions.append(button("Редактировать",()=>{editor.open=true;editor.scrollIntoView({block:"nearest"});editor.querySelector("input,textarea")?.focus();}));}
-      const next=el("section","lead-panel lead-next-panel");next.append(el("h3","","Следующий шаг"),el("p","",lead.next_action?.restricted?"Ограничено доступом":lead.next_action?.completed?"Предыдущий шаг завершён":lead.next_action?.title || "Пока не назначен"));
+      const next=el("section","lead-panel lead-next-panel");next.append(el("h3","","Следующий шаг"),el("p","",lead.next_action?.restricted?"Ограничено доступом":lead.next_action?.completed?"Предыдущий шаг завершён":lead.next_action?.title || (lead.callbacks?.length ? "Заявка с сайта" : "Пока не назначен")));
       if(lead.next_action?.due_at&&!lead.next_action.restricted)next.append(el("p","lead-date",dateText(lead.next_action.due_at)));left.append(next);
+      for (const callback of lead.callbacks || []) {
+        const link = el("a", "lead-link", callback.title);
+        link.href = callback.url;
+        next.append(link);
+      }
       if(lead.can_take){
         const take=el("details","lead-take-form");take.append(el("summary","","Взять в работу"));next.append(take);
         primaryActions.append(button("Взять в работу",()=>{take.open=true;take.scrollIntoView({block:"nearest"});take.querySelector("input")?.focus();},!lead.can_qualify));

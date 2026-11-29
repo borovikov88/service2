@@ -148,6 +148,11 @@ def _serialize(lead, user, capabilities, *, detail=False, conversion=False, visi
         for key in ('contact', 'company'):
             if row[key] and readable_clients(user).filter(pk=row[key]['id'], organization=lead.organization).exists():
                 row[key]['url'] = reverse('client_detail', args=[row[key]['id']])
+    if detail:
+        from .services.site_callbacks import open_callback_tasks
+        tasks = readable_tasks(open_callback_tasks(lead).order_by("pk"), user)
+        row["callbacks"] = [{"title": item.title, "url": reverse("task_edit", args=[item.pk])}
+                            for item in tasks]
     if lead.next_task_id:
         task = (visible_tasks or {}).get(lead.next_task_id)
         if not task or task.organization_id != lead.organization_id or task.client_id != lead.client_id or task.crm_item_id:

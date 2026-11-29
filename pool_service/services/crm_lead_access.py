@@ -122,7 +122,7 @@ def _source_access_annotations(user, organization, *, assignment_subject=None, s
         conversation__organization_id=org_id,
         conversation__connection_id=OuterRef("inbox__connection_id_snapshot"),
         conversation__external_id=OuterRef("inbox__namespace"),
-        conversation__connection__channel__kind__in=CommunicationChannel.MESSAGE_KINDS,
+        conversation__connection__channel__kind__in=CommunicationChannel.INTAKE_MESSAGE_KINDS,
         intake_received_at__isnull=False,
         intake_scope__organization=org_id,
         intake_scope__account=OuterRef("inbox__account_id_snapshot"),
@@ -138,7 +138,7 @@ def _source_access_annotations(user, organization, *, assignment_subject=None, s
         | Q(direction="out", sent_by__isnull=False, _crm_reply=OuterRef("inbox__external_id")))
     valid_messages = messages
     if not capabilities["can_view_conversations"]:
-        messages = messages.none()
+        messages = messages.filter(conversation__connection__channel__kind=CommunicationChannel.KIND_SITE_CALLBACK)
     calls = PhoneCall.objects.filter(
         pk=OuterRef("inbox__source_id"), organization_id=org_id,
         source_kind=PhoneCall.SOURCE_TELEPHONY, direction__in=('in', 'out', 'internal'),
@@ -327,6 +327,8 @@ def source_metadata_many(*, user, organization, leads, limit=1, before=None):
             metadata.update(phone=message.conversation.provider_phone or message.conversation.participant_phone or "", url=reverse("communications_conversations") + "?" + urlencode({"conversation": str(message.conversation.uuid), "org_id": organization.pk}),
                 label={"avito": "Сообщение Авито", "max": "Сообщение MAX"}.get(event.provider_kind, "Обращение с сайта"),
                 contact_name=message.sender_name or "", direction=message.direction, message_id=message.pk)
+            if event.provider_kind == CommunicationChannel.KIND_SITE_CALLBACK:
+                metadata.update(url="", label="Заявка с основного сайта")
         else:
             call = calls.get(event.source_id)
             if not call or call.pk in private_ids:

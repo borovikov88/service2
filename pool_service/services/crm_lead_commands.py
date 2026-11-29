@@ -884,6 +884,9 @@ def execute_lead_command(*, actor, organization, operation_key, command_type,
             from pool_service.crm_commercial_models import CrmCardComment
             CrmCardComment.objects.using(using).create(event=event, body=values["body"])
         assigned = diff.get('assignee_id', {})
+        if assigned or 'status' in diff:
+            from .site_callbacks import sync_callback_responsibles
+            sync_callback_responsibles(lead)
         if command_type != "lead.qualify" and assigned.get('after') is not None and assigned.get('after') != assigned.get('before'):
             from .crm_assignment_notifications import notify_assignment
             notify_assignment(event, lead.assignee)

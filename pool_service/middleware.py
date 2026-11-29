@@ -66,6 +66,7 @@ class AuthRedirectMiddleware:
             "/signup/company/",
             "/api/smsru/",
             "/api/communications/website/",
+            "/api/communications/site-callback/",
             "/api/communications/avito/",
             "/api/communications/megafon/",
             "/api/communications/max/",
