@@ -263,19 +263,7 @@ def site_callback_create(request, public_id):
     return JsonResponse({"accepted": True, "request_id": str(event_id)}, status=201 if created else 200)
 
 
-@csrf_exempt
-@require_http_methods(["GET"])
-def website_outbox(request, public_id, session_id):
-    connection = _connection(request, public_id)
-    if not connection:
-        return _error("unauthorized", 401)
-    if len(session_id) > 250:
-        return _error("invalid_session_id")
-    conversation = get_object_or_404(Conversation, connection=connection, external_id=f"chat:{session_id}")
-    try:
-        after = max(0, int(request.GET.get("after", "0")))
-    except ValueError:
-        return _error("invalid_after")
+def pending_website_replies(conversation, after=0):
     message_ids = list(
         conversation.messages.filter(
             direction=ConversationMessage.DIRECTION_OUT,
@@ -294,8 +282,24 @@ def website_outbox(request, public_id, session_id):
         pk__in=message_ids,
         delivery_status=ConversationMessage.DELIVERY_SENDING,
     ).order_by("pk")
+    return messages.prefetch_related("attachments")
+
+
+@csrf_exempt
+@require_http_methods(["GET"])
+def website_outbox(request, public_id, session_id):
+    connection = _connection(request, public_id)
+    if not connection:
+        return _error("unauthorized", 401)
+    if len(session_id) > 250:
+        return _error("invalid_session_id")
+    conversation = get_object_or_404(Conversation, organization_id=connection.channel.organization_id, connection=connection, external_id=f"chat:{session_id}")
+    try:
+        after = max(0, int(request.GET.get("after", "0")))
+    except ValueError:
+        return _error("invalid_after")
     result = []
-    for item in messages.prefetch_related("attachments"):
+    for item in pending_website_replies(conversation, after):
         attachments = [{
             "id": attachment.pk,
             "name": attachment.original_name,
@@ -322,14 +326,15 @@ def website_outbox_ack(request, public_id, session_id):
             raise ValueError("invalid_message_ids")
     except ValueError as exc:
         return _error(str(exc))
-    updated = ConversationMessage.objects.filter(
-        conversation__connection=connection,
-        conversation__external_id=f"chat:{session_id}",
-        direction="out",
-        delivery_status=ConversationMessage.DELIVERY_SENDING,
-        pk__in=message_ids,
-    ).update(delivery_status=ConversationMessage.DELIVERY_DELIVERED, delivered_at=timezone.now(), delivery_error="")
-    return JsonResponse({"acknowledged": updated})
+    scoped = ConversationMessage.objects.filter(conversation__connection=connection,
+        conversation__organization_id=connection.channel.organization_id,
+        conversation__external_id=f"chat:{session_id}")
+    return JsonResponse({"acknowledged": ack_website_replies(scoped, message_ids)})
+
+
+def ack_website_replies(messages, ids):
+    return messages.filter(direction="out", delivery_status=ConversationMessage.DELIVERY_SENDING, pk__in=ids).update(
+        delivery_status=ConversationMessage.DELIVERY_DELIVERED, delivered_at=timezone.now(), delivery_error="")
 
 
 @csrf_exempt
@@ -338,13 +343,14 @@ def website_chat_attachment(request, public_id, session_id, attachment_id):
     connection = _connection(request, public_id)
     if not connection:
         return _error("unauthorized", 401)
-    attachment = get_object_or_404(
-        MessageAttachment,
-        pk=attachment_id,
-        message__direction="out",
-        message__conversation__connection=connection,
-        message__conversation__external_id=f"chat:{session_id}",
-    )
+    scoped = ConversationMessage.objects.filter(conversation__connection=connection,
+        conversation__organization_id=connection.channel.organization_id,
+        conversation__external_id=f"chat:{session_id}")
+    return website_attachment_response(scoped, attachment_id)
+
+
+def website_attachment_response(messages, attachment_id):
+    attachment = get_object_or_404(MessageAttachment, pk=attachment_id, message__in=messages.filter(direction="out"))
     response = FileResponse(
         attachment.original.open("rb"),
         as_attachment=True,

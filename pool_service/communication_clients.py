@@ -22,7 +22,9 @@ def capture_client(conversation, *, body="", message_id=None, create=True):
     if conversation.connection.channel.organization_id != organization_id:
         raise ValueError("conversation_organization_mismatch")
     from .communication_models import CommunicationChannel
-    if conversation.connection.channel.kind == CommunicationChannel.KIND_SITE_CALLBACK:
+    if (conversation.connection.channel.kind == CommunicationChannel.KIND_SITE_CALLBACK
+            or (conversation.connection.channel.kind == CommunicationChannel.KIND_WEBSITE
+                and conversation.external_id.startswith("chat:widget-"))):
         # Anonymous form fields are request evidence. CRM intake resolves an existing
         # identity by phone and the manager can confirm a new directory contact.
         return None

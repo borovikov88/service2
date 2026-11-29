@@ -1,3 +1,4 @@
+from . import site_widgets, site_widget_packages
 from . import mailbox_views
 from . import crm_role_views
 from . import crm_construction_views
@@ -309,6 +310,10 @@ urlpatterns = [
     path("api/communications/max/<uuid:public_id>/webhook/", max_webhook, name="max_webhook"),
     path("api/communications/avito/<uuid:public_id>/<str:webhook_token>/webhook/", avito_webhook, name="avito_webhook"),
     path("api/communications/megafon/<uuid:public_id>/webhook/", megafon_webhook, name="megafon_webhook"),
+    path("api/communications/website/widget/<uuid:public_id>/", site_widgets.public_widget, name="site_widget_public"),
+    path("communications/channels/widgets/new/", site_widgets.settings_view, name="site_widget_new"),
+    path("communications/channels/widgets/<int:connection_id>/", site_widgets.settings_view, name="site_widget_settings"),
+    path("communications/channels/widgets/<int:connection_id>/install/<slug:cms>/", site_widget_packages.download, name="site_widget_download"),
     path("api/communications/website/<uuid:public_id>/chat/messages/", website_chat_message, name="website_chat_message"),
     path("api/communications/site-callback/<uuid:public_id>/", site_callback_create, name="site_callback_create"),
     path("api/communications/website/<uuid:public_id>/requests/", website_request_create, name="website_request_create"),
