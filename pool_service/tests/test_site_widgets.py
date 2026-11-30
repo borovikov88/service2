@@ -75,6 +75,64 @@ class SiteWidgetTests(LeadIntakeFixture, TestCase):
         self.assertEqual((con.participant_name, con.provider_phone), contact)
         self.assertEqual(con.messages.count(), 3)
 
+    def test_messages_keep_their_own_page_on_navigation_and_retry(self):
+        grant = self.post("start").json()["session"]
+        contact = {"name": "Test Visitor", "phone": "+1 202 555 0124"}
+        first = {"body": "Product question", "message_id": "1" * 32, **contact}
+        self.assertEqual(self.post("send", grant, **first,
+            page_path="/index.php?route=product/product&product_id=42&utm_source=test&token=private#details").status_code, 201)
+        self.assertEqual(self.post("send", grant, **first, page_path="/another/").status_code, 200)
+        second = {"body": "Service question", "message_id": "2" * 32}
+        self.assertEqual(self.post("send", grant, **second, page_path="/services/?page_id=23&email=private").status_code, 201)
+        messages = ConversationMessage.objects.order_by("id")
+        product = self.origin + "/index.php?route=product/product&product_id=42"
+        service = self.origin + "/services/?page_id=23"
+        self.assertEqual(list(messages.values_list("body", "website_page_url")),
+                         [(first["body"], product), (second["body"], service)])
+
+        self.deliver()
+        self.client.force_login(self.user)
+        dialog = self.client.get(reverse("communications_conversations"),
+            {"org_id": self.org.pk, "conversation": messages[0].conversation.uuid})
+        self.assertContains(dialog, 'href="' + product.replace("&", "&amp;") + '"')
+        self.assertContains(dialog, 'href="' + service + '"')
+        lead = CrmLead.objects.get(organization=self.org)
+        activity = reverse("crm_lead_activity", args=[lead.pk])
+        params = {"org_id": self.org.pk, "type": "message"}
+        items = self.client.get(activity, params).json()["items"]
+        self.assertEqual({item["website_page_url"] for item in items}, {product, service})
+        CommunicationAccess.objects.filter(user=self.user, organization=self.org).update(can_view_conversations=False)
+        denied = self.client.get(activity, params)
+        self.assertNotIn(product.encode(), denied.content)
+        self.assertNotIn(service.encode(), denied.content)
+
+    def test_missing_and_invalid_pages_do_not_block_or_relabel_messages(self):
+        grant = self.post("start").json()["session"]
+        self.assertEqual(self.send(grant).status_code, 201)
+        first = ConversationMessage.objects.get()
+        self.assertIsNone(first.website_page_url)
+        self.assertEqual(self.post("send", grant, body=first.body, message_id=first.external_id, page_path="/later/").status_code, 200)
+        for index, path in enumerate(("https://another.example/path", "//another.example/path", "/%2Felsewhere",
+                                      "/bad%0Apath", "/" + "x" * 2048, {"unexpected": True},
+                                      "/accounts/reset/synthetic-ticket/", "/invitations/synthetic-ticket",
+                                      "/?unknown_product=12", "/?route=unknown", "/?cat=2&cat=4", "/#/products/3"), 10):
+            with self.subTest(path=str(path)[:40]):
+                self.assertEqual(self.post("send", grant, body="Follow-up", message_id=f"{index:032x}", page_path=path).status_code, 201)
+        self.assertFalse(ConversationMessage.objects.filter(website_page_url__isnull=False).exists())
+
+    def test_plain_cms_pages_remain_distinct(self):
+        grant = self.post("start").json()["session"]
+        self.assertEqual(self.send(grant).status_code, 201)
+        for index, (path, expected) in enumerate((
+                ("/?cat=23&token=private", "/?cat=23"),
+                ("/?product=pool-pump#reviews", "/?product=pool-pump"),
+                ("/?utm_campaign=example", "/"),
+                ("/catalog/pumps/?utm_campaign=example", "/catalog/pumps/")), 10):
+            with self.subTest(path=path):
+                mid = f"{index:032x}"
+                self.assertEqual(self.post("send", grant, body="Question", message_id=mid, page_path=path).status_code, 201)
+                self.assertEqual(ConversationMessage.objects.get(external_id=mid).website_page_url, self.origin + expected)
+
     def test_org_site_and_visitor_boundaries_timeout_and_disable(self):
         with patch("django.core.signing.time.time", return_value=100000):
             old = self.post("start").json()["session"]

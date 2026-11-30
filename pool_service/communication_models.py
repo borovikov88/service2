@@ -333,6 +333,7 @@ class ConversationMessage(models.Model):
     external_id = models.CharField(max_length=255, blank=True, null=True)
     direction = models.CharField(max_length=3, choices=[(DIRECTION_IN, "Входящее"), (DIRECTION_OUT, "Исходящее")])
     body = models.TextField(blank=True)
+    website_page_url = models.URLField(max_length=2048, null=True, blank=True, editable=False)
     sender_name = models.CharField(max_length=255, blank=True)
     sent_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="conversation_messages")
     delivery_status = models.CharField(max_length=16, choices=[(DELIVERY_RECEIVED, "Получено"), (DELIVERY_PENDING, "Ожидает отправки"), (DELIVERY_SENDING, "Отправляется"), (DELIVERY_DELIVERED, "Доставлено"), (DELIVERY_FAILED, "Ошибка")], default=DELIVERY_RECEIVED)

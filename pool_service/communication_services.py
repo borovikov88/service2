@@ -93,7 +93,9 @@ def optimize_message_image(attachment):
 
 
 @transaction.atomic
-def receive_message(*, connection, external_conversation_id, participant_name, body, external_message_id=None, participant_phone="", participant_external_id="", provider_context=None, occurred_at=None, intake_origin="live", historical=False):
+def receive_message(*, connection, external_conversation_id, participant_name, body, external_message_id=None,
+                    participant_phone="", participant_external_id="", provider_context=None, occurred_at=None,
+                    intake_origin="live", historical=False, website_page_url=None):
     from .services.crm_inbox import capture_source, initialize_source, source_scope
     if intake_origin not in {"live", "recovery", "history"}:
         raise ValueError("invalid_intake_origin")
@@ -158,6 +160,7 @@ def receive_message(*, connection, external_conversation_id, participant_name, b
                 external_id=external_message_id,
                 direction=ConversationMessage.DIRECTION_IN,
                 body=body,
+                website_page_url=website_page_url,
                 sender_name=participant_name,
                 delivery_status=ConversationMessage.DELIVERY_RECEIVED,
             )

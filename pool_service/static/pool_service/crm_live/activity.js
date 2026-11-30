@@ -42,6 +42,15 @@
       meta.append(el("strong", "", item.actor || ({call:"Телефония", message:"Сообщение", task:"Дело"})[item.kind] || "Система"), el("time", "", date(item.at))); meta.lastChild.dateTime = item.at;
       card.append(meta, el("h4", "", item.title));
       if (item.body) card.append(el("p", "crm-activity-body", item.body));
+      if (item.website_page_url?.startsWith("https://")) {
+        const page = el("p", "crm-activity-body", "Страница обращения · ");
+        const link = el("a", "", item.website_page_url);
+        link.href = item.website_page_url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        page.append(link);
+        card.append(page);
+      }
       if (item.status) card.append(el("p", "crm-activity-result", item.status));
       if (item.details?.length) { const changes = el("ul", "crm-activity-changes"); for (const detail of item.details) changes.append(el("li", "", detail)); card.append(changes); }
       if (item.truncated) card.append(el("small", "crm-activity-note", "Показано начало сообщения. Полный текст доступен в источнике."));
