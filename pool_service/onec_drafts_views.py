@@ -20,8 +20,7 @@ from pool_service.services import onec_write_requests as writes
 from pool_service.services.onec_write_connection import WriteError
 from pool_service.services.onec_draft_intent import InvalidIntent
 from pool_service.services import onec_chat_identity as chat_identity
-from pool_service.services import onec_chat_oauth as chat_oauth
-from pool_service.onec_chat_views import WIDGET_URI, confirmation_origin
+from pool_service.onec_chat_views import WIDGET_URI, confirmation_origin, confirmation_url
 
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
@@ -89,7 +88,7 @@ def _connected_tools():
         tools[0]["description"] = "Создать непроведённый документ с автором, подтверждённым для текущего чата. Уточните состав в чате перед записью. Автор из текста не принимается."
         tools[1]["description"] = "Подготовить явно запрошенные новые карточки и вернуть точный состав для согласования в ChatGPT. Покажите результат сотруднику. Переход на сайт не нужен."
         tools[2]["description"] = "Создать карточки только после явного согласования в этом чате. Передайте request_id и confirmation_digest неизменными из подготовки."
-        tools.insert(0, {"name": "get_chat_identity", "description": "Начните с этого инструмента в каждом новом чате. Проверяет сотрудника и при необходимости запрашивает разрешение через штатный переход в Service2. Подтверждение не создаёт документы.",
+        tools.insert(0, {"name": "get_chat_identity", "description": "Начните с этого инструмента в каждом новом чате. Возвращает имя подтверждённого сотрудника или личную ссылку на Service2 для подтверждения этого чата. Покажите ссылку сотруднику; после его возвращения вызовите инструмент снова. Подтверждение не создаёт документы.",
             "inputSchema": _obj({}, []), "securitySchemes": [{"type": "oauth2", "scopes": [ONEC_DRAFTS.scope]}],
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}})
     for tool in tools:
@@ -97,11 +96,9 @@ def _connected_tools():
     return tools
 
 
-def _auth_challenge(*, error, chat_scope=None, offline_access=False):
-    scope = ONEC_DRAFTS.scope + (" offline_access" if offline_access else "")
-    scope += " " + chat_scope if chat_scope else ""
+def _auth_challenge(*, error):
     return (f'Bearer resource_metadata="{protected_resource_metadata_url(ONEC_DRAFTS)}", '
-            f'scope="{scope}", error="{error}", '
+            f'scope="{ONEC_DRAFTS.scope}", error="{error}", '
             'error_description="Connect Rovik to access 1C drafts"')
 
 
@@ -113,11 +110,17 @@ def _connected_call(request, tool, arguments, authenticated, metadata=None):
         if chat_identity.enabled():
             identity, actor = chat_identity.begin(authenticated, metadata)
             if not actor:
-                return {**_result("Разрешите доступ к документам 1С для этого чата в Service2.", error=True),
-                    "_meta": {"mcp/www_authenticate": [_auth_challenge(
-                        error="insufficient_scope", chat_scope=chat_oauth.scope_for(identity),
-                        offline_access="offline_access" in authenticated.token.scopes
-                            and "offline_access" in authenticated.grant.scopes)]}}
+                url = confirmation_url(chat_identity.confirmation_token(identity))
+                # A connected account already has the base OAuth permission.
+                # Confirm this exact chat without asking the host to replace its token.
+                return {**_result(
+                    f"Подтвердите сотрудника для этого чата: [Разрешить доступ в Service2]({url}). "
+                    "На странице проверьте своё имя и нажмите «Разрешить доступ», затем вернитесь "
+                    "в этот чат и напишите «Готово». Если ссылка истекла, запросите новую в этом чате. "
+                    "Документы ещё не созданы.",
+                    error=tool != "get_chat_identity"),
+                    "structuredContent": {"status": "confirmation_required", "confirmation_url": url,
+                        "expires_at": identity.challenge_expires_at.isoformat()}}
             authenticated = actor
             if tool == "get_chat_identity" and not arguments:
                 _key, name = chat_identity.mapped_author(identity.user_id, identity.organization_id)
@@ -212,9 +215,9 @@ def onec_drafts_mcp(request):
         version = params["protocolVersion"] if params["protocolVersion"] in SUPPORTED_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
         if connected:
             if chat_identity.enabled():
-                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.2"},
+                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.3"},
                     "capabilities": {"tools": {}, "resources": {}},
-                    "instructions": "Call get_chat_identity at the start of every chat and after returning from Service2 consent. Identity is bound to this conversation, never infer it from names in messages. Let the MCP client handle the OAuth consent challenge; do not render custom identity buttons or use a browser or tools to confirm on the employee's behalf. Once confirmed, discuss all documents and catalog items in ChatGPT. create_1c_document creates unposted documents with the verified employee author. For missing items explicitly requested by the employee, call request_nomenclature, show the exact proposed cards in chat, then after explicit approval call create_1c_nomenclature with the returned request_id and confirmation_digest. Never post, invent missing fields, or change the author from chat text. Report actual readback results."})
+                    "instructions": "Call get_chat_identity at the start of every chat and after returning from Service2 consent. Identity is bound to this conversation, never infer it from names in messages. For confirmation_required, show the returned confirmation_url as a Markdown link and ask the employee to check their name, click Allow access in Service2, and return to this chat. Do not reconnect an already connected account for chat confirmation, render custom identity cards, open the private link with browsing tools, or confirm on the employee's behalf. After they return, call get_chat_identity again; only status confirmed permits document work. Once confirmed, discuss all documents and catalog items in ChatGPT. create_1c_document creates unposted documents with the verified employee author. For missing items explicitly requested by the employee, call request_nomenclature, show the exact proposed cards in chat, then after explicit approval call create_1c_nomenclature with the returned request_id and confirmation_digest. Never post, invent missing fields, or change the author from chat text. Report actual readback results."})
             return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "3.0"},
                           "capabilities": {"tools": {}},
                           "instructions": "Create unposted documents with create_1c_document. Report the observed author_empty and author_ref_key; author_not_empty means a document exists but its author is already populated. Never claim that the first staff save or post sets the author: native 1C behavior requires separate verification. Never post documents or automatically create missing items. For explicitly requested catalog items use request_nomenclature, show the returned review_url, then call create_1c_nomenclature with the returned request_id after approval."})
@@ -226,7 +229,7 @@ def onec_drafts_mcp(request):
     if method in {"resources/list", "resources/read"} and chat_identity.enabled():
         if method == "resources/list":
             return reply({"resources": []})
-        # Keep already-rendered cards readable; new calls use native OAuth consent.
+        # Keep already-rendered cards readable; new calls return a plain consent link.
         if params.get("uri") != WIDGET_URI:
             return error(-32602, "Unknown resource")
         return reply({"contents": [{"uri": WIDGET_URI, "mimeType": "text/html+skybridge",
@@ -247,8 +250,8 @@ def onec_drafts_mcp(request):
         response = reply(result)
         challenges = result.get("_meta", {}).get("mcp/www_authenticate", [])
         if len(challenges) == 1:
-            # HTTP clients need the exact chat scope for OAuth step-up; keep the
-            # tool-level challenge too for clients that consume MCP result metadata.
+            # OAuth is only for connecting an account or replacing an invalid token.
+            # Pending chat confirmation has no auth challenge and returns HTTP 200.
             response.status_code = 403 if authenticated else 401
             response["WWW-Authenticate"] = challenges[0]
         return response

@@ -8,7 +8,7 @@ from datetime import timedelta
 from pathlib import Path
 from threading import Barrier, Event, Thread
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from urllib.request import parse_http_list, parse_keqv_list
 from uuid import uuid4
 from xml.etree import ElementTree as ET
@@ -85,17 +85,22 @@ class ChatIdentityTests(TestCase):
         payload = self.rpc("tools/call", params, token).json()
         return payload["result"] if "result" in payload else payload
 
+    def confirmation_link(self, result):
+        self.assertEqual(result["structuredContent"]["status"], "confirmation_required")
+        self.assertNotIn("_meta", result)
+        url = result["structuredContent"]["confirmation_url"]
+        self.assertTrue(url.startswith(SITE + "/onec/drafts/identity/"))
+        self.assertIn(url, result["content"][0]["text"])
+        return url
+
     def chat_scope(self, result):
-        self.assertTrue(result["isError"], result)
-        challenge, = result["_meta"]["mcp/www_authenticate"]
-        params = parse_keqv_list(parse_http_list(challenge.removeprefix("Bearer ")))
-        self.assertEqual(params["error"], "insufficient_scope")
-        scope, = [s for s in params["scope"].split() if s.startswith(chat_oauth.SCOPE_PREFIX)]
-        return scope
+        # Keep previously issued OAuth chat scopes/callbacks under regression tests.
+        # New MCP calls no longer issue scope challenges for pending chats.
+        token = unquote(urlsplit(self.confirmation_link(result)).path).rstrip("/").rsplit("/", 1)[1]
+        return chat_oauth.SCOPE_PREFIX + token
 
     def start(self, **kwargs):
-        scope = self.chat_scope(self.call(**kwargs))
-        return reverse("onec_chat_confirm", kwargs={"token": scope[len(chat_oauth.SCOPE_PREFIX):]})
+        return urlsplit(self.confirmation_link(self.call(**kwargs))).path
 
     def confirm(self, user=None, **kwargs):
         path = self.start(**kwargs)
@@ -214,7 +219,7 @@ class ChatIdentityTests(TestCase):
         self.assertFalse(self.fresh.posts)
 
     @override_settings(SITE_URL="https://rovik.example")
-    def test_native_confirmation_uses_login_host_with_separate_mcp_resource(self):
+    def test_confirmation_link_uses_login_host_with_separate_mcp_resource(self):
         resource = "https://rovik.example/mcp/1c-drafts"
         access_token = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
         access_token.audience = resource
@@ -223,9 +228,7 @@ class ChatIdentityTests(TestCase):
         access_token.grant.save(update_fields=["resource"])
         self.client.defaults["HTTP_HOST"] = "rovik.example"
         result = self.call()
-        scope = self.chat_scope(result)
-        from pool_service.onec_chat_views import confirmation_url
-        url = confirmation_url(scope[len(chat_oauth.SCOPE_PREFIX):])
+        url = self.confirmation_link(result)
         self.assertTrue(url.startswith(SITE + "/onec/drafts/identity/"))
         content = self.rpc("resources/read", {"uri": WIDGET_URI}).json()["result"]["contents"][0]
         self.assertEqual(content["_meta"]["openai/widgetCSP"]["redirect_domains"], [SITE])
@@ -286,7 +289,7 @@ class ChatIdentityTests(TestCase):
     def test_changed_chat_subject_or_grant_requires_new_identity(self):
         self.confirm()
         for kwargs in ({"chat": "other"}, {"subject": "other"}, {"token": self.token()}):
-            self.chat_scope(self.call(**kwargs))
+            self.confirmation_link(self.call(**kwargs))
         self.assertEqual(OneCChatIdentity.objects.filter(confirmed_at__isnull=False).count(), 1)
 
     def test_confirmation_cannot_switch_accounts_or_reuse_old_account_binding(self):
@@ -475,22 +478,25 @@ class ChatIdentityTests(TestCase):
         for url in ("https://chatgpt.com.evil.example/c/x", "http://chatgpt.com/c/x", "https://other@chatgpt.com/c/x", "https://chatgpt.com:444/c/x", "//chatgpt.com/c/x"):
             self.assertEqual(return_url(url), "")
 
-    def test_native_consent_contract_without_new_widget_and_no_business_writes(self):
+    def test_confirmation_link_does_not_reconnect_or_execute_pending_business_actions(self):
         tools = self.rpc("tools/list", {}).json()["result"]["tools"]
-        challenge_ids = set()
+        links = set()
         for tool in tools:
             self.assertNotIn("openai/outputTemplate", tool["_meta"])
             self.assertNotIn("openai/widgetAccessible", tool["_meta"])
             response = self.rpc("tools/call", {"name": tool["name"], "arguments": {},
                 "_meta": {"openai/session": "chat-native", "openai/subject": "person-a"}})
-            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.status_code, 200)
             self.assertEqual(response["MCP-Protocol-Version"], "2025-11-25")
             payload = response.json()
             self.assertNotIn("error", payload)
-            self.assertEqual(response["WWW-Authenticate"], payload["result"]["_meta"]["mcp/www_authenticate"][0])
-            challenge_ids.add(self.chat_scope(payload["result"]))
+            self.assertNotIn("WWW-Authenticate", response)
+            result = payload["result"]
+            self.assertEqual(result["isError"], tool["name"] != "get_chat_identity")
+            links.add(self.confirmation_link(result))
         row = OneCChatIdentity.objects.get()
-        self.assertEqual(challenge_ids, {chat_oauth.scope_for(row)})
+        self.assertEqual(len(links), 1)
+        self.assertEqual(result["structuredContent"]["expires_at"], row.challenge_expires_at.isoformat())
         self.assertIsNone(row.confirmed_at)
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
@@ -515,10 +521,13 @@ class ChatIdentityTests(TestCase):
                 result = response.json()["result"]
                 self.assertEqual(result["protocolVersion"], expected)
                 self.assertEqual(response["MCP-Protocol-Version"], expected)
-                self.assertIn("Let the MCP client handle the OAuth consent challenge", result["instructions"])
+                self.assertIn("show the returned confirmation_url as a Markdown link", result["instructions"])
+                self.assertIn("Do not reconnect an already connected account", result["instructions"])
                 blocked = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc,
                     "_meta": {"openai/session": "chat-version", "openai/subject": "person-a"}}, version=expected)
-                self.chat_scope(blocked.json()["result"])
+                self.assertEqual(blocked.status_code, 200)
+                self.assertNotIn("WWW-Authenticate", blocked)
+                self.confirmation_link(blocked.json()["result"])
         self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
@@ -542,6 +551,7 @@ class ChatOAuthTests(TestCase):
     token = ChatIdentityTests.token
     rpc = ChatIdentityTests.rpc
     call = ChatIdentityTests.call
+    confirmation_link = ChatIdentityTests.confirmation_link
     chat_scope = ChatIdentityTests.chat_scope
 
     def authorize_params(self, scope=None, **kwargs):
@@ -594,36 +604,45 @@ class ChatOAuthTests(TestCase):
         self.assertEqual(self.fresh.posts[-1][1][AUTHOR], self.peer_author)
         self.assertEqual(self.exchange(params, code).status_code, 400)
 
-    def test_http_scope_challenge_opens_chat_consent_and_retry_succeeds(self):
+    def test_direct_consent_confirms_exact_chat_without_replacing_oauth_connection(self):
         rpc_params = {"name": "get_chat_identity", "arguments": {},
             "_meta": {"openai/session": "chat-a", "openai/subject": "person-a"}}
         blocked = self.rpc("tools/call", rpc_params)
-        self.assertEqual(blocked.status_code, 403)
-        challenge = blocked["WWW-Authenticate"]
-        self.assertEqual(blocked.json()["result"]["_meta"]["mcp/www_authenticate"], [challenge])
-        fields = parse_keqv_list(parse_http_list(challenge.removeprefix("Bearer ")))
-        scope = self.chat_scope(blocked.json()["result"])
-        params = self.authorize_params(scope=scope)
-        params["scope"] = fields["scope"]
+        self.assertEqual(blocked.status_code, 200)
+        self.assertNotIn("WWW-Authenticate", blocked)
+        self.assertFalse(blocked.json()["result"]["isError"])
+        url = self.confirmation_link(blocked.json()["result"])
+        original_token = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
+        original_scopes = list(original_token.scopes)
+        original_grant = original_token.grant_id
+        token_count = FinanceMcpAccessToken.objects.count()
         self.client.force_login(self.peer)
-        page = self.client.get("/oauth/finance/authorize", params, secure=True)
+        page = self.client.get(url, secure=True)
         self.assertContains(page, "Разрешить доступ")
         self.assertContains(page, "Сотрудник Б")
         self.assertNotContains(page, "Подключить черновики 1С")
         self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
-        tokens, _, _ = self.approve(params=params)
-        confirmed = self.rpc("tools/call", rpc_params, tokens["access_token"])
+        consent = self.client.post(url, {"account_binding": page.context["account_binding"]}, secure=True)
+        self.assertContains(consent, "Личность подтверждена только для этого чата")
+        self.assertContains(consent, "Готово")
+        confirmed = self.rpc("tools/call", rpc_params)
         self.assertEqual(confirmed.status_code, 200)
         self.assertNotIn("WWW-Authenticate", confirmed)
         self.assertEqual(confirmed.json()["result"]["structuredContent"],
             {"status": "confirmed", "employee_name": "Сотрудник Б"})
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
+        original_token.refresh_from_db()
+        self.assertEqual((original_token.grant_id, original_token.scopes), (original_grant, original_scopes))
+        self.assertEqual(original_token.grant.authorized_by_id, self.actor.pk)
+        self.assertEqual(FinanceMcpAccessToken.objects.count(), token_count)
+        self.confirmation_link(self.call(chat="unconfirmed-other-chat"))
+        self.confirmation_link(self.call(subject="another-person"))
 
         # A business validation error must not restart OAuth after confirmation.
-        invalid = self.rpc("tools/call", {**rpc_params, "name": "unknown_tool"}, tokens["access_token"])
+        invalid = self.rpc("tools/call", {**rpc_params, "name": "unknown_tool"})
         self.assertEqual(invalid.status_code, 200)
         self.assertNotIn("WWW-Authenticate", invalid)
         self.assertTrue(invalid.json()["result"]["isError"])
@@ -654,13 +673,15 @@ class ChatOAuthTests(TestCase):
             scopes = list(target.scopes)
             target.scopes = [s for s in scopes if not s.startswith(chat_oauth.SCOPE_PREFIX)]
             target.save(update_fields=["scopes"])
-            self.assertTrue(self.call(token=token)["isError"])
+            self.confirmation_link(self.call(token=token))
+            self.assertTrue(self.call("create_1c_document", self.doc, token=token)["isError"])
             target.scopes = scopes
             target.save(update_fields=["scopes"])
         row = OneCChatIdentity.objects.filter(confirmed_at__isnull=False).get()
         row.grant.revoked_at = timezone.now()
         row.grant.save(update_fields=["revoked_at"])
-        self.assertTrue(self.call(token=token)["isError"])
+        self.confirmation_link(self.call(token=token))
+        self.assertTrue(self.call("create_1c_document", self.doc, token=token)["isError"])
         self.assertFalse(self.fresh.posts)
 
     def test_confirmed_scope_refresh_outlives_challenge_and_source_access_token(self):
@@ -674,23 +695,17 @@ class ChatOAuthTests(TestCase):
         self.assertEqual(refreshed.status_code, 200, refreshed.content)
         self.assertEqual(self.call(token=refreshed.json()["access_token"])["structuredContent"]["employee_name"], "Сотрудник Б")
 
-    def test_step_up_preserves_existing_offline_permission_in_the_challenge(self):
-        def scopes():
-            challenge, = self.call()["_meta"]["mcp/www_authenticate"]
-            return parse_keqv_list(parse_http_list(challenge.removeprefix("Bearer ")))["scope"].split()
-        self.assertNotIn("offline_access", scopes())
+    def test_pending_link_preserves_existing_offline_permission_without_oauth_step_up(self):
         source = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
         source.scopes.append("offline_access")
         source.save(update_fields=["scopes"])
-        self.assertNotIn("offline_access", scopes())
         source.grant.scopes.append("offline_access")
         source.grant.save(update_fields=["scopes"])
-        requested = scopes()
-        self.assertIn("offline_access", requested)
-        params = self.authorize_params(scope=next(s for s in requested if s.startswith(chat_oauth.SCOPE_PREFIX)))
-        params["scope"] = " ".join(requested)
-        result, _, _ = self.approve(params=params)
-        self.assertIn("refresh_token", result)
+        original_grant_scopes = list(source.grant.scopes)
+        self.confirmation_link(self.call())
+        source.refresh_from_db()
+        self.assertEqual(source.scopes, ["service2.onec.drafts", "offline_access"])
+        self.assertEqual(source.grant.scopes, original_grant_scopes)
 
     def test_oauth_page_uses_shared_style_and_same_origin_csrf_with_account_binding(self):
         params = self.authorize_params()
@@ -750,7 +765,9 @@ class ChatOAuthTests(TestCase):
         second, _, _ = self.approve(user=self.actor, params=params)
         self.assertEqual([s for s in second["scope"].split() if s.startswith(chat_oauth.SCOPE_PREFIX)], [pending])
         self.assertEqual(self.call(token=second["access_token"], chat="second")["structuredContent"]["employee_name"], "Сотрудник А")
-        self.assertTrue(self.call(token=second["access_token"])["isError"])
+        self.confirmation_link(self.call(token=second["access_token"]))
+        self.assertTrue(self.call("create_1c_document", self.doc, token=second["access_token"])["isError"])
+        self.assertFalse(self.fresh.posts)
 
     def test_ambiguous_expired_and_tampered_scopes_never_authorize(self):
         first = self.chat_scope(self.call())
@@ -776,6 +793,7 @@ class ChatIdentityLockTests(TransactionTestCase):
     rpc = ChatIdentityTests.rpc
     call = ChatIdentityTests.call
     start = ChatIdentityTests.start
+    confirmation_link = ChatIdentityTests.confirmation_link
     chat_scope = ChatIdentityTests.chat_scope
 
     @skipUnlessDBFeature("has_select_for_update_nowait")
