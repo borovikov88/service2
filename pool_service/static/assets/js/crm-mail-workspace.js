@@ -82,22 +82,44 @@
   const signature = workspace.querySelector("[data-signature-dialog]");
   const dialogHeaders = {"X-Mail-Dialog": "1"};
   const loading = new WeakMap();
+  let pageScroll = null;
+
+  function showDialog(dialog) {
+    if (dialog.open) return;
+    if (!pageScroll) {
+      const root = document.documentElement;
+      pageScroll = {left: window.scrollX, top: window.scrollY};
+      root.style.setProperty("--mail-page-left", -pageScroll.left + "px");
+      root.style.setProperty("--mail-page-top", -pageScroll.top + "px");
+      root.classList.add("mail-dialog-open");
+    }
+    dialog.showModal();
+  }
+
+  function restorePageScroll() {
+    if (!pageScroll || compose.open || signature.open) return;
+    const root = document.documentElement;
+    root.classList.remove("mail-dialog-open");
+    root.style.removeProperty("--mail-page-left");
+    root.style.removeProperty("--mail-page-top");
+    window.scrollTo({...pageScroll, behavior: "instant"});
+    pageScroll = null;
+  }
 
   function display(dialog, markup) {
     const fragment = new DOMParser().parseFromString(markup, "text/html").body;
     window.crmMailEditor?.unmount(dialog);
     dialog.querySelector("[data-dialog-content]").replaceChildren(...Array.from(fragment.childNodes));
-    if (!dialog.open) dialog.showModal();
+    showDialog(dialog);
     const first = dialog.querySelector('[name="to"], [name="text"], .mail-account-choices a');
-    first?.focus();
+    first?.focus({preventScroll: true});
     window.crmMailEditor?.mount(dialog);
   }
 
   async function openDialog(link) {
     const dialog = link.dataset.mailDialog === "signature" ? signature : compose;
     if (dialog === compose && !dialog.open && dialog.dataset.entry === link.href && dialog.querySelector(".mail-compose")) {
-      dialog.showModal();
-      window.crmMailEditor?.positionPanels(dialog);
+      showDialog(dialog);
       return;
     }
     loading.get(dialog)?.abort();
@@ -137,7 +159,7 @@
   });
 
   for (const dialog of [compose, signature]) {
-    dialog.addEventListener("close", () => window.crmMailEditor?.positionPanels(compose.open ? compose : workspace));
+    dialog.addEventListener("close", restorePageScroll);
     dialog.addEventListener("cancel", event => {
       if (dialog.querySelector("[aria-busy=true]")) event.preventDefault();
     });
@@ -170,6 +192,7 @@
 
   workspace.addEventListener("submit", async event => {
     const form = event.target;
+    if (!form.matches(".mail-compose, .mail-personal-signature")) return;
     const dialog = form.closest("dialog");
     if (!dialog) return;
     event.preventDefault();

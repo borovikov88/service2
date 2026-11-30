@@ -185,7 +185,12 @@ html[data-theme="dark"] .mail-workspace { --mail-muted: #9daec0; }
   color: inherit;
   overflow: auto;
 }
-.mail-dialog { margin: auto; box-shadow: 0 1rem 4rem #0004; }
+html.mail-dialog-open { overflow: hidden; scrollbar-gutter: stable; }
+html.mail-dialog-open body { position: fixed; top: var(--mail-page-top); left: var(--mail-page-left); width: 100%; }
+.mail-dialog { margin: auto; overflow: visible; box-shadow: 0 1rem 4rem #0004; }
+.mail-dialog > [data-dialog-content] { max-height: inherit; overflow: auto; overscroll-behavior: contain; border-radius: inherit; }
+.mail-dialog .ck-balloon-panel, .mail-dialog .ck-link-form { max-width: calc(100vw - 1rem); }
+.mail-dialog:has(.ck-balloon-panel_visible .ck-link-form) > [data-dialog-content] { overflow: hidden; }
 .mail-dialog::backdrop { background: rgb(8 16 29 / 52%); }
 .mail-dialog.is-wide { width: calc(100% - 2rem); }
 .mail-dialog.is-wide .mail-compose textarea[name="body"] { min-height: 50dvh; }
@@ -266,13 +271,47 @@ html[data-theme="dark"] .mail-workspace { --mail-muted: #9daec0; }
 .mail-show-images { display: inline-block; margin-bottom: .5rem; }
 .mail-html-reader { display: block; width: 100%; height: 60vh; border: 1px solid var(--mail-border); border-radius: .5rem; background: white; }
 .mail-workspace textarea[hidden] { display: none; }
-.mail-workspace .ck-editor { min-width: 0; width: 100%; color: #202428; }
-.mail-workspace .ck-content { background: white; color: #202428; font: 15px/1.5 Arial, sans-serif; overflow-wrap: anywhere; }
+html[data-theme="dark"]:has(.mail-workspace) {
+  --ck-color-base-background: var(--bs-body-bg);
+  --ck-color-base-foreground: var(--bs-light);
+  --ck-color-base-text: var(--bs-body-color);
+  --ck-color-base-border: var(--bs-border-color);
+  --ck-color-toolbar-background: var(--app-header-bg);
+  --ck-color-button-default-hover-background: var(--bs-light);
+  --ck-color-button-default-active-background: var(--bs-light);
+  --ck-color-button-on-background: #253b57;
+  --ck-color-button-on-hover-background: #304b6c;
+  --ck-color-button-on-active-background: #304b6c;
+  --ck-color-button-on-color: var(--bs-link-color);
+  --ck-color-focus-border: var(--bs-link-color);
+  --ck-color-link-default: var(--bs-link-color);
+  --ck-color-engine-placeholder-text: #9daec0;
+  --ck-color-button-action-background: #195db5;
+  --ck-color-button-action-hover-background: #164f99;
+  --ck-color-button-action-active-background: #164f99;
+  --ck-color-button-action-text: #fff;
+}
+.mail-workspace .ck-editor { min-width: 0; width: 100%; color: var(--ck-color-text); }
+.mail-workspace .ck-content { background: var(--ck-color-base-background); color: var(--ck-color-text); font: 15px/1.5 Arial, sans-serif; overflow-wrap: anywhere; }
 .mail-workspace .ck-content p { margin: 0 0 .45em; }
 .mail-compose .ck-editor__editable { min-height: clamp(10rem, 35dvh, 24rem); }
 .mail-personal-signature .ck-editor__editable { min-height: 9rem; }
 .mail-personal-signature .ck-editor { margin: .45rem 0; }
-.mail-workspace dialog .ck-body-wrapper { color: #202428; }
+@media (max-width: 600px), (max-height: 540px) {
+  /* A short viewport can leave too little space between the selection and
+     either edge. Keep the link form reachable while the keyboard is open. */
+  .mail-dialog .ck-balloon-panel_visible:has(.ck-link-form) {
+    position: fixed;
+    top: 50dvh !important;
+    left: 50% !important;
+    transform: translate(-50%, -50%);
+    max-height: calc(100dvh - 1rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .mail-dialog .ck-balloon-panel:has(.ck-link-form)::before,
+  .mail-dialog .ck-balloon-panel:has(.ck-link-form)::after { display: none; }
+}
 @media (max-width: 600px) {
   .mail-dialog .mail-compose .ck-editor { flex: 1; display: flex; flex-direction: column; }
   .mail-dialog .mail-compose .ck-editor__main, .mail-dialog .mail-compose .ck-editor__editable { flex: 1; }

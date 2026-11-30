@@ -47,12 +47,6 @@
     return html ? editor.data.stringify(editor.data.parse(html)) : "";
   }
 
-  function positionPanels(scope) {
-    const wrapper = document.querySelector(".ck-body-wrapper");
-    const parent = scope.closest("dialog[open]") || document.body;
-    if (wrapper && wrapper.parentElement !== parent) parent.append(wrapper);
-  }
-
   async function mount(scope) {
     const host = scope.querySelector("[data-mail-editor]");
     if (!host || host.dataset.loading) return;
@@ -78,6 +72,9 @@
         initialData: field.value,
       });
       if (!host.isConnected) { await editor.destroy(); return; }
+      // Native modals only accept interaction from their own descendants.
+      // Each editor owns its balloons, including when a signature opens over a draft.
+      form.closest(".mail-dialog")?.append(editor.ui.view.body.bodyCollectionContainer);
       if (plain.value !== initial) editor.setData(plainMarkup(plain.value));
       const root = editor.editing.view.getDomRoot();
       root.setAttribute("aria-label", host.getAttribute("aria-label"));
@@ -87,7 +84,6 @@
       plain.hidden = true;
       field.disabled = false;
       if (hadFocus) editor.editing.view.focus();
-      if (!form.closest("dialog") || form.closest("dialog").open) positionPanels(form);
     } catch {
       const status = form.querySelector("[data-mail-feedback]");
       if (status && form.isConnected) status.textContent = "Редактор не загрузился. Доступен обычный текст.";
@@ -120,9 +116,6 @@
     }
   }
 
-  workspace.addEventListener("focusin", event => {
-    if (event.target.closest(".ck-editor")) positionPanels(event.target);
-  });
   workspace.addEventListener("submit", event => {
     const form = event.target;
     const editor = editors.get(form);
@@ -132,7 +125,7 @@
     const plain = form.elements.body || form.elements.text;
     plain.value = html ? editor.editing.view.getDomRoot().innerText.replace(/[\u200b\ufeff]/g, "").trim() : "";
   }, true);
-  window.crmMailEditor = {mount, unmount, updateSignature, positionPanels};
+  window.crmMailEditor = {mount, unmount, updateSignature};
   mount(workspace);
 
   const frame = workspace.querySelector(".mail-html-reader");

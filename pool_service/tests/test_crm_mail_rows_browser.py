@@ -70,7 +70,7 @@ class MailRowBrowserTests(StaticLiveServerTestCase):
                                     sent_at=timezone.now(), message_id="<sample@example.org>")
         receipt = EmailMessage()
         receipt.set_content("Квитанция")
-        receipt.add_alternative('<table><tr><td>Итого</td><td>100</td></tr></table>'
+        receipt.add_alternative('<table style="height:1050px"><tr><td>Итого</td><td>100</td></tr></table>'
                                 '<a href="https://example.org/receipt">Открыть чек</a>'
                                 '<img src="https://receipt-images.test/banner.png" alt="Баннер">', subtype="html")
         cache_content(letter, receipt.as_bytes())
@@ -87,6 +87,9 @@ class MailRowBrowserTests(StaticLiveServerTestCase):
         sent = BytesParser(policy=policy.default).parsebytes(smtp.sendmail.call_args.args[2])
         html = sent.get_body(preferencelist=("html",)).get_content()
         self.assertIn("Courier New", html)
+        self.assertIn('href="https://example.org/catalog"', html)
+        self.assertIn('href="https://example.org/store"', html)
+        self.assertNotIn("background-color:", html)
         self.assertIn("<strong>Команда проекта</strong>", html)
         self.assertIn("Добрый день", sent.get_body(preferencelist=("plain",)).get_content())
         self.assertIn("Команда проекта", sent.get_body(preferencelist=("plain",)).get_content())
