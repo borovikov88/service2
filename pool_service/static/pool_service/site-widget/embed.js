@@ -20,11 +20,11 @@
         const css = document.createElement('link');
         css.rel = 'stylesheet';
         css.href = stylesheet;
-        css.addEventListener('load', () => start(root), {once: true});
+        css.addEventListener('load', () => start(root, config.page_context), {once: true});
         shadow.prepend(css);
         document.body.append(host);
     }
-    function start(root) {
+    function start(root, pageContext) {
         const invitation = root.querySelector('[data-chat-invitation]');
         const options = root.querySelector('[data-chat-options]');
         const siteOption = root.querySelector('[data-chat-site]');
@@ -55,6 +55,29 @@
             const bytes = new Uint8Array(16);
             window.crypto.getRandomValues(bytes);
             return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+
+        function currentPagePath() {
+            if (!pageContext) return undefined;
+            const page = new URL(window.location.href);
+            if (/^#!?\//.test(page.hash)) return undefined;
+            let pathname;
+            try { pathname = decodeURIComponent(page.pathname); } catch { return undefined; }
+            if (new RegExp(pageContext.private_path).test(pathname.toLowerCase())) return undefined;
+            const query = new URLSearchParams();
+            for (const [name, pattern] of Object.entries(pageContext.query)) {
+                const values = page.searchParams.getAll(name);
+                if (!values.length) continue;
+                if (values.length !== 1 || !new RegExp('^(?:' + pattern + ')$').test(values[0])) return undefined;
+                query.set(name, values[0]);
+            }
+            const search = query.toString();
+            if (!search && new RegExp(pageContext.index_path).test(pathname.toLowerCase())) {
+                const tracking = new RegExp(pageContext.tracking_param);
+                if (Array.from(page.searchParams.keys()).some(name => !tracking.test(name))) return undefined;
+            }
+            const path = page.pathname + (search ? '?' + search : '');
+            return page.origin.length + path.length <= pageContext.max_length ? path : undefined;
         }
 
         function normalizePhone(value) {
@@ -305,7 +328,7 @@
                     askForContact(true);
                     return;
                 }
-                state.pending = {message_id: randomKey(), body};
+                state.pending = {message_id: randomKey(), body, page_path: currentPagePath()};
                 remember();
             }
 

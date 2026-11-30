@@ -226,6 +226,7 @@ def activity_page(request, organization, subject):
             title = ("Входящее" if message.direction == "in" else "Исходящее") + " сообщение · " + channel.get_kind_display()
             rows.append(_entry("message", message, message._activity_at, "message", title,
                 body=message.body[:10000], truncated=len(message.body) > 10000,
+                website_page_url=message.website_page_url,
                 actor=message.sender_name or (_name(message.sent_by) if message.sent_by_id else ""),
                 status=message.get_delivery_status_display(),
                 relation="deal_source" if message.pk in route_ids else "lead_source" if message.pk in linked_messages else "contact_history",

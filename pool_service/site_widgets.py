@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import secrets
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from django import forms
 from django.contrib.auth import get_user_model
@@ -31,6 +31,28 @@ from .phone_utils import canonical_phone_value, normalize_phone
 SESSION_AGE = 12 * 3600
 SESSION_SALT = "public-website-chat.v1"
 DEFAULT_GREETING = "Здравствуйте! Чем можем помочь?"
+PAGE_URL_LIMIT = 2048
+# Shared with the embed so it omits private paths and unrelated query values before sending.
+PRIVATE_PAGE_PATH = (r"/(?:wp-admin|wp-login\.php|wp-activate\.php|accounts?|my-account|auth|oauth2?|sso|"
+                     r"login|sign-in|magic(?:-link)?|password(?:[-_]reset)?|(?:reset|lost|forgot)[-_]?password|"
+                     r"reset|recover(?:y)?|invit(?:e|ation)s?|accept-invite|activate|verify(?:-email)?|"
+                     r"order-(?:pay|received)|token)(?:/|$)")
+TRACKING_PARAM = r"^(?:utm_[a-z0-9_]+|gclid|yclid|fbclid|msclkid|_ga|_gl|_openstat)$"
+INDEX_PAGE = r"(?:^/$|/index\.(?:php|html?)$)"
+PAGE_QUERY = {
+    "route": (r"(?:common/home|product/(?:product|category|manufacturer(?:/info)?|special|search|compare)"
+              r"|information/(?:information|contact|sitemap)|checkout/(?:cart|checkout|success)"
+              r"|account/(?:login|register|account))"),
+    **dict.fromkeys(("product_id", "category_id", "information_id", "manufacturer_id",
+                     "p", "page_id", "attachment_id", "cat", "paged", "page", "id"),
+                    r"[1-9][0-9]{0,11}"),
+    **dict.fromkeys(("category_name", "tag", "product", "product_cat", "product_tag"),
+                    r"[a-zA-Z0-9А-Яа-яЁё][a-zA-Z0-9А-Яа-яЁё_-]{0,119}"),
+    "post_type": r"(?:post|page|product|attachment)",
+    "path": r"[1-9][0-9]{0,11}(?:_[1-9][0-9]{0,11}){0,9}",
+}
+PAGE_CONTEXT = {"query": PAGE_QUERY, "private_path": PRIVATE_PAGE_PATH, "index_path": INDEX_PAGE,
+                "tracking_param": TRACKING_PARAM, "max_length": PAGE_URL_LIMIT}
 HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -160,7 +182,36 @@ def _limited(con, request, operation, limit):
         return False
 
 
-def _send(con, session, data):
+def _website_page_url(origin, path):
+    """The authority comes from the verified installation, never from the payload."""
+    if not isinstance(path, str) or len(path) > PAGE_URL_LIMIT or not path.startswith("/") or path.startswith("//"):
+        return None
+    if not path.isascii() or re.search(r"[\x00-\x20\x7f\\]", path):
+        return None
+    page = urlsplit(path)
+    if page.fragment.startswith(("/", "!/")):
+        return None
+    decoded_path = unquote(page.path)
+    if (decoded_path.startswith("//") or re.search(r"[\x00-\x1f\x7f\\]", decoded_path)
+            or re.search(PRIVATE_PAGE_PATH, decoded_path.lower())
+            or any(part in (".", "..") for part in decoded_path.split("/"))):
+        return None
+    query = parse_qs(page.query, keep_blank_values=True)
+    routing = {}
+    for name, pattern in PAGE_QUERY.items():
+        if name in query:
+            values = query[name]
+            if len(values) != 1 or not re.fullmatch(pattern, values[0]):
+                return None
+            routing[name] = values[0]
+    if not routing and re.search(INDEX_PAGE, page.path.lower()) and any(not re.fullmatch(TRACKING_PARAM, k) for k in query):
+        return None
+    public_query = urlencode(routing, safe="/")
+    url = origin + page.path + ("?" + public_query if public_query else "")
+    return url if len(url) <= PAGE_URL_LIMIT else None
+
+
+def _send(con, session, origin, data):
     mid = data.get("message_id")
     body, name, phone = (data.get(k) for k in ("body", "name", "phone"))
     if not isinstance(mid, str) or not re.fullmatch("[0-9a-f]{32}", mid):
@@ -184,7 +235,7 @@ def _send(con, session, data):
     message, created = receive_message(connection=con, external_conversation_id="chat:" + session,
         participant_name=existing.participant_name if existing else name.strip(),
         participant_phone=existing.provider_phone if existing else canonical_phone_value(digits),
-        body=body.strip(), external_message_id=mid)
+        body=body.strip(), external_message_id=mid, website_page_url=_website_page_url(origin, data.get("page_path")))
     if message.body != body.strip():
         return JsonResponse({"error": "message_id_conflict"}, status=409)
     return JsonResponse({"ok": True}, status=201 if created else 200)
@@ -212,7 +263,7 @@ def _operate(request, con, origin, data):
         return JsonResponse({"error": "session_expired"}, status=403)
     sid = "widget-" + key
     if action == "send":
-        return _send(con, sid, data)
+        return _send(con, sid, origin, data)
     conversation = get_object_or_404(Conversation, organization_id=con.channel.organization_id,
                                     connection=con, external_id="chat:" + sid)
     if action == "poll":
@@ -250,7 +301,8 @@ def public_widget(request, public_id):
         response["Access-Control-Allow-Headers"] = "Content-Type"
         response["Access-Control-Max-Age"] = "300"
     elif request.method == "GET":
-        response = JsonResponse({"html": render_to_string("pool_service/communications/_public_widget.html", options)})
+        response = JsonResponse({"html": render_to_string("pool_service/communications/_public_widget.html", options),
+                                 "page_context": PAGE_CONTEXT})
     elif request.content_type != "application/json":
         response = JsonResponse({"error": "invalid_content_type"}, status=415)
     else:
