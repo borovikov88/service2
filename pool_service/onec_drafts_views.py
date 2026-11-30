@@ -212,7 +212,7 @@ def onec_drafts_mcp(request):
         version = params["protocolVersion"] if params["protocolVersion"] in SUPPORTED_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
         if connected:
             if chat_identity.enabled():
-                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.1"},
+                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.2"},
                     "capabilities": {"tools": {}, "resources": {}},
                     "instructions": "Call get_chat_identity at the start of every chat and after returning from Service2 consent. Identity is bound to this conversation, never infer it from names in messages. Let the MCP client handle the OAuth consent challenge; do not render custom identity buttons or use a browser or tools to confirm on the employee's behalf. Once confirmed, discuss all documents and catalog items in ChatGPT. create_1c_document creates unposted documents with the verified employee author. For missing items explicitly requested by the employee, call request_nomenclature, show the exact proposed cards in chat, then after explicit approval call create_1c_nomenclature with the returned request_id and confirmation_digest. Never post, invent missing fields, or change the author from chat text. Report actual readback results."})
             return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "3.0"},
@@ -243,7 +243,15 @@ def onec_drafts_mcp(request):
     if not isinstance(args, dict):
         return error(-32602, "Invalid arguments")
     if connected:
-        return reply(_connected_call(request, tool, args, authenticated, params.get("_meta")))
+        result = _connected_call(request, tool, args, authenticated, params.get("_meta"))
+        response = reply(result)
+        challenges = result.get("_meta", {}).get("mcp/www_authenticate", [])
+        if len(challenges) == 1:
+            # HTTP clients need the exact chat scope for OAuth step-up; keep the
+            # tool-level challenge too for clients that consume MCP result metadata.
+            response.status_code = 403 if authenticated else 401
+            response["WWW-Authenticate"] = challenges[0]
+        return response
     kind = next((key for key, name in CREATE_TOOLS.items() if name == tool), None)
     if kind:
         if set(args) != {"ticket"}:
