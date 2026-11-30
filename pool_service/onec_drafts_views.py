@@ -20,7 +20,7 @@ from pool_service.services import onec_write_requests as writes
 from pool_service.services.onec_write_connection import WriteError
 from pool_service.services.onec_draft_intent import InvalidIntent
 from pool_service.services import onec_chat_identity as chat_identity
-from pool_service.onec_chat_views import WIDGET_URI, confirmation_origin, confirmation_url
+from pool_service.onec_chat_views import LEGACY_WIDGET_URI, WIDGET_URI, confirmation_origin, confirmation_url
 
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
@@ -88,11 +88,15 @@ def _connected_tools():
         tools[0]["description"] = "Создать непроведённый документ с автором, подтверждённым для текущего чата. Уточните состав в чате перед записью. Автор из текста не принимается."
         tools[1]["description"] = "Подготовить явно запрошенные новые карточки и вернуть точный состав для согласования в ChatGPT. Покажите результат сотруднику. Переход на сайт не нужен."
         tools[2]["description"] = "Создать карточки только после явного согласования в этом чате. Передайте request_id и confirmation_digest неизменными из подготовки."
-        tools.insert(0, {"name": "get_chat_identity", "description": "Начните с этого инструмента в каждом новом чате. Возвращает имя подтверждённого сотрудника или личную ссылку на Service2 для подтверждения этого чата. Покажите ссылку сотруднику; после его возвращения вызовите инструмент снова. Подтверждение не создаёт документы.",
+        tools.insert(0, {"name": "get_chat_identity", "description": "Начните с этого инструмента в каждом новом чате. Возвращает имя подтверждённого сотрудника или переход «Открыть Service2» с возвратом в текущий чат. Сотрудник проверяет имя и нажимает «Разрешить доступ» только в Service2; после возвращения проверьте статус снова. Подтверждение не создаёт документы.",
             "inputSchema": _obj({}, []), "securitySchemes": [{"type": "oauth2", "scopes": [ONEC_DRAFTS.scope]}],
+            "_meta": {"ui": {"resourceUri": WIDGET_URI, "visibility": ["model", "app"]},
+                "openai/outputTemplate": WIDGET_URI, "openai/widgetAccessible": True},
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}})
     for tool in tools:
         tool.setdefault("_meta", {})["securitySchemes"] = tool["securitySchemes"]
+        if tool["name"] != "get_chat_identity":
+            tool["_meta"]["ui"] = {"visibility": ["model"]}
     return tools
 
 
@@ -114,9 +118,11 @@ def _connected_call(request, tool, arguments, authenticated, metadata=None):
                 # A connected account already has the base OAuth permission.
                 # Confirm this exact chat without asking the host to replace its token.
                 return {**_result(
-                    f"Подтвердите сотрудника для этого чата: [Разрешить доступ в Service2]({url}). "
-                    "На странице проверьте своё имя и нажмите «Разрешить доступ», затем вернитесь "
-                    "в этот чат и напишите «Готово». Если ссылка истекла, запросите новую в этом чате. "
+                    "Выберите «Открыть Service2» в приложении этого чата. "
+                    "На странице проверьте своё имя и нажмите «Разрешить доступ». "
+                    "Service2 вернёт вас по адресу, переданному ChatGPT. "
+                    f"Если элемент приложения не появился, используйте [обычную ссылку]({url}) "
+                    "и вернитесь в этот чат вручную. Если ссылка истекла, запросите новую в этом чате. "
                     "Документы ещё не созданы.",
                     error=tool != "get_chat_identity"),
                     "structuredContent": {"status": "confirmation_required", "confirmation_url": url,
@@ -215,9 +221,9 @@ def onec_drafts_mcp(request):
         version = params["protocolVersion"] if params["protocolVersion"] in SUPPORTED_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
         if connected:
             if chat_identity.enabled():
-                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.3"},
+                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.4"},
                     "capabilities": {"tools": {}, "resources": {}},
-                    "instructions": "Call get_chat_identity at the start of every chat and after returning from Service2 consent. Identity is bound to this conversation, never infer it from names in messages. For confirmation_required, show the returned confirmation_url as a Markdown link and ask the employee to check their name, click Allow access in Service2, and return to this chat. Do not reconnect an already connected account for chat confirmation, render custom identity cards, open the private link with browsing tools, or confirm on the employee's behalf. After they return, call get_chat_identity again; only status confirmed permits document work. Once confirmed, discuss all documents and catalog items in ChatGPT. create_1c_document creates unposted documents with the verified employee author. For missing items explicitly requested by the employee, call request_nomenclature, show the exact proposed cards in chat, then after explicit approval call create_1c_nomenclature with the returned request_id and confirmation_digest. Never post, invent missing fields, or change the author from chat text. Report actual readback results."})
+                    "instructions": "Call get_chat_identity at the start of every chat and after returning from Service2 consent. Identity is bound to this conversation, never infer it from names in messages. For confirmation_required, direct the employee to Open Service2 in the tool's UI; it uses the host-provided return URL. Consent is given once on the Service2 page, not by opening it. Do not duplicate the UI with a Markdown link unless the UI is unavailable or the employee requests it; then show the returned confirmation_url unchanged and explain that a plain link requires a manual return. Never construct a conversation URL from openai/session. OAuth connects the app initially; chat consent does not reconnect it. Do not reconnect an already connected account for chat confirmation, open the private link with browsing tools, or confirm on the employee's behalf. After they return, call get_chat_identity again; only status confirmed permits document work. Once confirmed, discuss all documents and catalog items in ChatGPT. create_1c_document creates unposted documents with the verified employee author. For missing items explicitly requested by the employee, call request_nomenclature, show the exact proposed cards in chat, then after explicit approval call create_1c_nomenclature with the returned request_id and confirmation_digest. Never post, invent missing fields, or change the author from chat text. Report actual readback results."})
             return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "3.0"},
                           "capabilities": {"tools": {}},
                           "instructions": "Create unposted documents with create_1c_document. Report the observed author_empty and author_ref_key; author_not_empty means a document exists but its author is already populated. Never claim that the first staff save or post sets the author: native 1C behavior requires separate verification. Never post documents or automatically create missing items. For explicitly requested catalog items use request_nomenclature, show the returned review_url, then call create_1c_nomenclature with the returned request_id after approval."})
@@ -228,13 +234,16 @@ def onec_drafts_mcp(request):
         return reply({})
     if method in {"resources/list", "resources/read"} and chat_identity.enabled():
         if method == "resources/list":
-            return reply({"resources": []})
-        # Keep already-rendered cards readable; new calls return a plain consent link.
-        if params.get("uri") != WIDGET_URI:
+            return reply({"resources": [{"uri": WIDGET_URI, "name": "Service2 chat access",
+                "mimeType": "text/html;profile=mcp-app"}]})
+        if params.get("uri") not in {WIDGET_URI, LEGACY_WIDGET_URI}:
             return error(-32602, "Unknown resource")
-        return reply({"contents": [{"uri": WIDGET_URI, "mimeType": "text/html+skybridge",
-            "text": render_to_string("onec_drafts/chat_identity_widget.html"),
-            "_meta": {"openai/widgetDescription": "Одна кнопка подтверждения личности для текущего чата.",
+        return reply({"contents": [{"uri": params["uri"],
+            "mimeType": "text/html;profile=mcp-app" if params["uri"] == WIDGET_URI else "text/html+skybridge",
+            "text": render_to_string("onec_drafts/chat_identity_widget.html", {"confirmation_origin": confirmation_origin()}),
+            "_meta": {"openai/widgetDescription": "Переход в Service2 для одного подтверждения сотрудника и возврата в этот чат. Не дублируйте переход ссылкой в тексте, если приложение отображается.",
+                "openai/widgetPrefersBorder": False,
+                "ui": {"prefersBorder": False, "csp": {"connectDomains": [], "resourceDomains": []}},
                 "openai/widgetCSP": {"connect_domains": [], "resource_domains": [],
                     "redirect_domains": [confirmation_origin()]}}}]})
     if method == "tools/list":
