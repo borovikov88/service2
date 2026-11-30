@@ -109,8 +109,12 @@ class ChatIdentityTests(TestCase):
 
     def test_no_metadata_or_model_argument_can_confirm_or_write(self):
         for metadata in (None, {}, {"openai/session": "chat"}, {"openai/session": " ", "openai/subject": "x"}):
-            result = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc, "_meta": metadata}).json()["result"]
+            response = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc, "_meta": metadata})
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("WWW-Authenticate", response)
+            result = response.json()["result"]
             self.assertTrue(result["isError"])
+            self.assertNotIn("_meta", result)
         result = self.call("create_1c_document", {**self.doc, "openai/session": "chat-a", "openai/subject": "person-a"}, metadata=False)
         self.assertTrue(result["isError"])
         self.assertFalse(OneCChatIdentity.objects.exists())
@@ -131,11 +135,12 @@ class ChatIdentityTests(TestCase):
                     response = self.client.post(reverse("onec_drafts_mcp"), data=json.dumps({"jsonrpc": "2.0", "id": 2,
                         "method": "tools/call", "params": {"name": tool["name"], "arguments": {}}}),
                         content_type="application/json", HTTP_ACCEPT="application/json")
-                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.status_code, 401)
                     result = response.json()["result"]
                     self.assertTrue(result["isError"])
                     challenges = result["_meta"]["mcp/www_authenticate"]
                     self.assertEqual(len(challenges), 1)
+                    self.assertEqual(response["WWW-Authenticate"], challenges[0])
                     self.assertTrue(challenges[0].startswith("Bearer "))
                     params = parse_keqv_list(parse_http_list(challenges[0][7:]))
                     self.assertEqual(params["error"], "insufficient_scope")
@@ -478,10 +483,11 @@ class ChatIdentityTests(TestCase):
             self.assertNotIn("openai/widgetAccessible", tool["_meta"])
             response = self.rpc("tools/call", {"name": tool["name"], "arguments": {},
                 "_meta": {"openai/session": "chat-native", "openai/subject": "person-a"}})
-            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.status_code, 403)
             self.assertEqual(response["MCP-Protocol-Version"], "2025-11-25")
             payload = response.json()
             self.assertNotIn("error", payload)
+            self.assertEqual(response["WWW-Authenticate"], payload["result"]["_meta"]["mcp/www_authenticate"][0])
             challenge_ids.add(self.chat_scope(payload["result"]))
         row = OneCChatIdentity.objects.get()
         self.assertEqual(challenge_ids, {chat_oauth.scope_for(row)})
@@ -504,6 +510,8 @@ class ChatIdentityTests(TestCase):
                 response = self.rpc("initialize", {"protocolVersion": requested,
                     "clientInfo": {"name": "synthetic-client", "version": "1"},
                     "capabilities": {"elicitation": {"url": {}}}}, version=requested)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn("WWW-Authenticate", response)
                 result = response.json()["result"]
                 self.assertEqual(result["protocolVersion"], expected)
                 self.assertEqual(response["MCP-Protocol-Version"], expected)
@@ -585,6 +593,41 @@ class ChatOAuthTests(TestCase):
         self.assertFalse(created["isError"], created)
         self.assertEqual(self.fresh.posts[-1][1][AUTHOR], self.peer_author)
         self.assertEqual(self.exchange(params, code).status_code, 400)
+
+    def test_http_scope_challenge_opens_chat_consent_and_retry_succeeds(self):
+        rpc_params = {"name": "get_chat_identity", "arguments": {},
+            "_meta": {"openai/session": "chat-a", "openai/subject": "person-a"}}
+        blocked = self.rpc("tools/call", rpc_params)
+        self.assertEqual(blocked.status_code, 403)
+        challenge = blocked["WWW-Authenticate"]
+        self.assertEqual(blocked.json()["result"]["_meta"]["mcp/www_authenticate"], [challenge])
+        fields = parse_keqv_list(parse_http_list(challenge.removeprefix("Bearer ")))
+        scope = self.chat_scope(blocked.json()["result"])
+        params = self.authorize_params(scope=scope)
+        params["scope"] = fields["scope"]
+        self.client.force_login(self.peer)
+        page = self.client.get("/oauth/finance/authorize", params, secure=True)
+        self.assertContains(page, "Разрешить доступ")
+        self.assertContains(page, "Сотрудник Б")
+        self.assertNotContains(page, "Подключить черновики 1С")
+        self.assertIsNone(OneCChatIdentity.objects.get().confirmed_at)
+        self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
+        tokens, _, _ = self.approve(params=params)
+        confirmed = self.rpc("tools/call", rpc_params, tokens["access_token"])
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertNotIn("WWW-Authenticate", confirmed)
+        self.assertEqual(confirmed.json()["result"]["structuredContent"],
+            {"status": "confirmed", "employee_name": "Сотрудник Б"})
+        self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
+
+        # A business validation error must not restart OAuth after confirmation.
+        invalid = self.rpc("tools/call", {**rpc_params, "name": "unknown_tool"}, tokens["access_token"])
+        self.assertEqual(invalid.status_code, 200)
+        self.assertNotIn("WWW-Authenticate", invalid)
+        self.assertTrue(invalid.json()["result"]["isError"])
+        self.assertNotIn("_meta", invalid.json()["result"])
 
     def test_bridge_never_inherits_sibling_chats_or_another_subject(self):
         result, _, _ = self.approve()
