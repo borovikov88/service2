@@ -26,7 +26,7 @@ from pool_service.reward_models import OneCAuthorIdentity
 from pool_service.services import onec_chat_identity as identity
 from pool_service.services import onec_chat_oauth as chat_oauth
 from pool_service.services.onec_draft_requests import DraftUnavailable
-from pool_service.services.onec_write_connection import ITEMS
+from pool_service.services.onec_write_connection import ITEMS, WriteError
 from pool_service.services.onec_write_documents import AUTHOR, ORDER
 from pool_service.tests import test_onec_first_author as first_author
 from pool_service.tests.test_onec_writes import BASE, CAT, SCHEMA, xml_schema
@@ -286,6 +286,44 @@ class ChatIdentityTests(TestCase):
         self.assertEqual(grant.authorized_by_id, self.actor.pk)
         self.assertEqual(self.call()["structuredContent"]["employee_name"], "Сотрудник А")
 
+    def test_validation_failure_keeps_peer_consent_without_browser_session(self):
+        self.confirm(self.peer)
+        confirmed = OneCChatIdentity.objects.get()
+        original_binding = (confirmed.pk, confirmed.confirmed_at, confirmed.grant_id, confirmed.author_ref)
+        self.client.logout()
+        message = "Для этого документа ещё не настроена проверка обязательных реквизитов 1С."
+        with patch("pool_service.services.onec_write_documents.require_profile", side_effect=WriteError(message)):
+            response = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc,
+                "_meta": {"openai/session": "chat-a", "openai/subject": "person-a"}})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("WWW-Authenticate", response)
+        result = response.json()["result"]
+        self.assertTrue(result["isError"])
+        self.assertNotIn("_meta", result)
+        self.assertEqual(result["structuredContent"], {"status": "operation_blocked", "message": message,
+            "next_action": "resolve_reported_issue_in_chat"})
+        self.assertIn("не запрашивает вход в веб-кабинет", result["content"][0]["text"])
+        self.assertFalse(self.fresh.posts)
+        self.assertEqual(self.call()["structuredContent"], {"status": "confirmed", "employee_name": "Сотрудник Б"})
+        confirmed.refresh_from_db()
+        self.assertEqual((confirmed.pk, confirmed.confirmed_at, confirmed.grant_id, confirmed.author_ref), original_binding)
+        self.assertEqual(OneCChatIdentity.objects.count(), 1)
+        # The same confirmed chat can write after the blocker is fixed, without a web login.
+        created = self.call("create_1c_document", self.doc)
+        self.assertFalse(created["isError"], created)
+        self.assertEqual(len(self.fresh.posts), 1)
+        self.assertEqual(self.fresh.posts[0][1][AUTHOR], self.peer_author)
+
+    def test_invalid_intent_returns_data_error_without_reconfirmation(self):
+        self.confirm()
+        result = self.call("create_1c_document", {**self.doc, "unexpected_field": "invalid"})
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"]["status"], "operation_blocked")
+        self.assertNotIn("confirmation_url", result["structuredContent"])
+        self.assertNotIn("_meta", result)
+        self.assertFalse(self.fresh.posts)
+        self.assertEqual(self.call()["structuredContent"]["status"], "confirmed")
+
     def test_changed_chat_subject_or_grant_requires_new_identity(self):
         self.confirm()
         for kwargs in ({"chat": "other"}, {"subject": "other"}, {"token": self.token()}):
@@ -367,7 +405,9 @@ class ChatIdentityTests(TestCase):
     def test_lost_post_reconciles_once_and_preserves_initial_author_check(self):
         self.confirm()
         self.fresh.lose_response = True
-        self.assertTrue(self.call("create_1c_document", self.doc)["isError"])
+        uncertain = self.call("create_1c_document", self.doc)
+        self.assertTrue(uncertain["isError"])
+        self.assertIn("не создавайте документ повторно другим способом", uncertain["content"][-1]["text"])
         self.fresh.lose_response = False
         result = self.call("create_1c_document", self.doc)
         self.assertFalse(result["isError"], result)
@@ -385,6 +425,7 @@ class ChatIdentityTests(TestCase):
         self.assertTrue(first["isError"], first)
         receipt = first["structuredContent"]["results"][0]
         self.assertEqual((receipt["status"], receipt["number"]), ("author_mismatch", "D-001"))
+        self.assertIn("не создавайте документ повторно другим способом", first["content"][-1]["text"])
         self.assertFalse(OneCWriteFence.objects.get().author_matches)
         self.fresh.objects[ORDER][0][AUTHOR] = self.author
         self.assertTrue(self.call("create_1c_document", self.doc)["isError"])
@@ -589,6 +630,7 @@ class ChatIdentityTests(TestCase):
                 self.assertIn("host-provided return URL", result["instructions"])
                 self.assertIn("Never construct a conversation URL from openai/session", result["instructions"])
                 self.assertIn("Do not reconnect an already connected account", result["instructions"])
+                self.assertIn("Do not switch to a browser", result["instructions"])
                 blocked = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc,
                     "_meta": {"openai/session": "chat-version", "openai/subject": "person-a"}}, version=expected)
                 self.assertEqual(blocked.status_code, 200)
