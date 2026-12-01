@@ -69,13 +69,22 @@ def _qualified(writer, value):
 
 def _link_target(writer, owner_type, field):
     # EDM v3 associations on the declared table-row or header type override UNF fallbacks.
-    navigation = writer.edm_navigations.get((owner_type, field.removesuffix("_Key")))
+    order_stock_row = f"StandardODATA.{ORDER}_Запасы_RowType"
+    if field == "СтавкаНДС_Key" and _qualified(writer, owner_type) == order_stock_row:
+        # Fresh can expose the association on the standalone table part only.
+        navigation = (writer.edm_navigations.get((order_stock_row, "СтавкаНДС"))
+                      or writer.edm_navigations.get((order_stock_row.removesuffix("_RowType"), "СтавкаНДС")))
+        declared = "StandardODATA.Catalog_СтавкиНДС"
+    else:
+        navigation = writer.edm_navigations.get((owner_type, field.removesuffix("_Key")))
+        declared = None
     if navigation:
         declared = writer.edm_ends.get((_qualified(writer, navigation[0]), navigation[1]))
-        if declared:
-            entities = [entity for entity, schema in writer.entities.items() if schema.entity_type == _qualified(writer, declared)]
-            if len(entities) == 1:
-                return entities[0]
+    if declared:
+        target_type = _qualified(writer, declared)
+        entities = [entity for entity, schema in writer.entities.items() if schema.entity_type == target_type]
+        if len(entities) == 1:
+            return entities[0]
     return KNOWN_REFERENCES.get(field)
 
 
