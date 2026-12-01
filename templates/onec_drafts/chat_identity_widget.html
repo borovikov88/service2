@@ -30,7 +30,61 @@
     const statusNode = document.getElementById('status');
     const link = document.getElementById('open-service');
     const hint = document.getElementById('hint');
-    let result = {}, pending = false, opened = false, restored = false, lastOutput;
+    let result = {}, pending = false, opened = false, restored = false, lastOutput, hasFreshStatus = false;
+    const protocolVersion = '2026-01-26';
+    const requests = new Map();
+    let hostOrigin, hostCapabilities = {}, nextId = 1, usePlainLink = false;
+
+    function send(packet, origin = hostOrigin) {
+      // Initial discovery can have an opaque sandbox parent. It contains no identity data.
+      window.parent.postMessage({jsonrpc: '2.0', ...packet}, origin && origin !== 'null' ? origin : '*');
+    }
+    function requestHost(method, params) {
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          requests.delete(id);
+          reject(new Error('Host did not respond'));
+        }, 8000);
+        requests.set(id, response => {
+          clearTimeout(timer);
+          if (response.error || response.result?.isError) reject(new Error('Host request failed'));
+          else resolve(response.result);
+        });
+        send({id, method, params});
+      });
+    }
+    function onHostMessage(event) {
+      const message = event.data;
+      if (event.source !== window.parent || message?.jsonrpc !== '2.0') return;
+      if (hostOrigin !== undefined && event.origin !== hostOrigin) return;
+      if (message.method === 'ping' && ['number', 'string'].includes(typeof message.id)) {
+        send({id: message.id, result: {}}, event.origin);
+        return;
+      }
+      if (hostOrigin === undefined) {
+        if (message.id !== 0 || message.method || message.result?.protocolVersion !== protocolVersion) return;
+        hostOrigin = event.origin;
+        hostCapabilities = message.result.hostCapabilities || {};
+        setTheme(message.result.hostContext?.theme);
+        send({method: 'ui/notifications/initialized', params: {}});
+        return;
+      }
+      if (message.method === 'ui/notifications/tool-result' && message.id === undefined) {
+        if (!hasFreshStatus) render(message.params, message.params?._meta || {});
+      } else if (message.method === 'ui/notifications/host-context-changed') {
+        setTheme(message.params?.theme);
+      } else if (message.method === 'ui/resource-teardown' && message.id !== undefined) {
+        send({id: message.id, result: {}});
+      } else if (!message.method && requests.has(message.id)) {
+        const finish = requests.get(message.id);
+        requests.delete(message.id);
+        finish(message);
+      }
+    }
+    function setTheme(theme) {
+      if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+    }
 
     function allowedLink(value) {
       try {
@@ -76,10 +130,10 @@
     }
     function update() {
       const api = window.openai;
-      if (api?.theme === 'light' || api?.theme === 'dark') document.documentElement.dataset.theme = api.theme;
+      setTheme(api?.theme);
       if (api?.toolOutput && api.toolOutput !== lastOutput) {
         lastOutput = api.toolOutput;
-        render(api.toolOutput, api.toolResponseMetadata || {});
+        if (!hasFreshStatus) render(api.toolOutput, api.toolResponseMetadata || {});
       }
       if (!restored && api) {
         restored = true;
@@ -91,14 +145,17 @@
     }
     async function refresh() {
       if (!opened || pending || result.status === 'confirmed') return;
-      if (!window.openai?.callTool) {
+      if (!hostCapabilities.serverTools && !window.openai?.callTool) {
         hint.textContent = 'Вернувшись в чат, напишите «Готово», чтобы Ровик проверил подтверждение.';
         return;
       }
       pending = true;
       link.setAttribute('aria-disabled', 'true');
       try {
-        const value = await window.openai.callTool('get_chat_identity', {});
+        const value = hostCapabilities.serverTools
+          ? await requestHost('tools/call', {name: 'get_chat_identity', arguments: {}})
+          : await window.openai.callTool('get_chat_identity', {});
+        if (['confirmed', 'confirmation_required', 'identity_required'].includes(unpack(value).status)) hasFreshStatus = true;
         render(value, value?._meta || {});
       } catch {
         hint.textContent = 'Не удалось проверить ответ. Напишите в чате «Готово».';
@@ -112,19 +169,29 @@
       const href = allowedLink(link.href);
       if (!href) { event.preventDefault(); return; }
       remember(true);
-      if (!window.openai?.openExternal) return; // Ordinary-link fallback stays explicit.
+      const nativeOpen = window.openai?.openExternal;
+      const standardOpen = hostCapabilities.openLinks && hostOrigin !== 'null';
+      if (usePlainLink || (!nativeOpen && !standardOpen)) return;
       event.preventDefault();
       try {
         // The host appends its own return URL. Never infer it from session metadata.
-        await window.openai.openExternal({ href });
+        if (nativeOpen) await window.openai.openExternal({ href });
+        else await requestHost('ui/open-link', {url: href});
       } catch {
         remember(false);
-        hint.textContent = 'Не удалось открыть Service2. Попробуйте ещё раз.';
+        usePlainLink = true;
+        hint.textContent = 'Не удалось открыть Service2. Нажмите ссылку ещё раз и после подтверждения вернитесь в чат.';
       }
     });
     window.addEventListener('openai:set_globals', update);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+    if (window.parent && window.parent !== window) {
+      window.addEventListener('message', onHostMessage);
+      send({id: 0, method: 'ui/initialize', params: {
+        protocolVersion, appInfo: {name: 'rovik-chat-identity', version: '3.0'}, appCapabilities: {},
+      }});
+    }
     update();
   </script>
 </body>

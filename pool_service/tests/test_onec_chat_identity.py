@@ -21,7 +21,7 @@ from django.utils import timezone
 
 from pool_service.models import Employee, FinanceMcpAccessToken, Organization, OrganizationAccess
 from pool_service.onec_draft_models import OneCChatIdentity, OneCDraftRequest, OneCWriteFence
-from pool_service.onec_chat_views import LEGACY_WIDGET_URI, WIDGET_URI, return_url
+from pool_service.onec_chat_views import LEGACY_WIDGET_URI, PREVIOUS_WIDGET_URI, WIDGET_URI, return_url
 from pool_service.reward_models import OneCAuthorIdentity
 from pool_service.services import onec_chat_identity as identity
 from pool_service.services import onec_chat_oauth as chat_oauth
@@ -563,6 +563,10 @@ class ChatIdentityTests(TestCase):
         self.assertIn('data-confirmation-origin="' + SITE + '"', content["text"])
         self.assertIn("redirect_domains", content["_meta"]["openai/widgetCSP"])
         # Previously rendered cards can still resolve their template.
+        previous = self.rpc("resources/read", {"uri": PREVIOUS_WIDGET_URI}).json()["result"]["contents"][0]
+        self.assertEqual(previous["uri"], PREVIOUS_WIDGET_URI)
+        self.assertEqual(previous["mimeType"], "text/html;profile=mcp-app")
+        self.assertEqual(previous["text"], content["text"])
         legacy = self.rpc("resources/read", {"uri": LEGACY_WIDGET_URI}).json()["result"]["contents"][0]
         self.assertEqual(legacy["uri"], LEGACY_WIDGET_URI)
         self.assertEqual(legacy["mimeType"], "text/html+skybridge")

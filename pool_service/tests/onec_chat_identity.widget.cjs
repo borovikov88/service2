@@ -9,8 +9,8 @@ const consent = 'https://service2.example/onec/drafts/identity/signed-old/';
 const refreshed = 'https://service2.example/onec/drafts/identity/signed-new/';
 const waiting = url => ({status: 'confirmation_required', confirmation_url: url});
 
-function setup(overrides = {}) {
-  const events = {}, clicks = {}, calls = [], reads = [];
+function setup(overrides = {}, {standardOnly = false} = {}) {
+  const events = {}, clicks = {}, calls = [], reads = [], messages = [];
   const node = () => ({hidden: false, setAttribute(key, value) {this[key] = value;}, removeAttribute(key) {delete this[key];}});
   const nodes = {status: node(), hint: node(), 'open-service': node()};
   nodes['open-service'].addEventListener = (name, fn) => {clicks[name] = fn;};
@@ -29,14 +29,71 @@ function setup(overrides = {}) {
   const document = {getElementById: name => nodes[name], hidden: false,
     body: {dataset: {confirmationOrigin: 'https://service2.example'}}, documentElement: {dataset: {}},
     addEventListener: (name, fn) => {events[name] = fn;}};
-  vm.runInNewContext(source, {window: {openai: api, addEventListener: (name, fn) => {events[name] = fn;}}, document, URL});
-  return {events, nodes, calls, reads, api, document,
+  const parent = {postMessage: (packet, origin) => messages.push({packet, origin})};
+  const window = {openai: standardOnly ? undefined : api, parent, addEventListener: (name, fn) => {events[name] = fn;}};
+  vm.runInNewContext(source, {window, document, URL, setTimeout, clearTimeout});
+  return {events, nodes, calls, reads, api, document, parent, messages,
+    receive(packet, origin = 'https://host.example', sender = parent) {
+      events.message({source: sender, origin, data: {jsonrpc: '2.0', ...packet}});
+    },
     respond(value) {response = value;},
     async click() {let prevented = false; await clicks.click({preventDefault() {prevented = true;}}); return prevented;},
   };
 }
 
 (async () => {
+  const standard = setup({}, {standardOnly: true});
+  const init = standard.messages[0].packet;
+  assert.equal(init.method, 'ui/initialize');
+  assert.equal(init.params.protocolVersion, '2026-01-26');
+  assert.ok(init.params.appInfo.name && init.params.appInfo.version);
+  const hello = {id: init.id, result: {protocolVersion: '2026-01-26', hostCapabilities: {openLinks: {}, serverTools: {}},
+    hostContext: {theme: 'dark'}}};
+  const waitingResult = {method: 'ui/notifications/tool-result', params: {structuredContent: waiting(consent)}};
+  standard.receive(hello, 'https://sibling.example', {});
+  standard.receive(waitingResult);
+  assert.equal(standard.messages.length, 1);
+  assert.equal(standard.nodes['open-service'].href, undefined);
+  standard.receive(hello);
+  assert.equal(standard.messages[1].packet.method, 'ui/notifications/initialized');
+  assert.equal(standard.messages[1].origin, 'https://host.example');
+  standard.receive(waitingResult, 'https://different.example');
+  assert.equal(standard.nodes['open-service'].href, undefined);
+  standard.receive(waitingResult);
+  assert.equal(standard.nodes['open-service'].href, consent);
+  const opening = standard.click();
+  const open = standard.messages[2];
+  assert.equal(open.packet.method, 'ui/open-link');
+  assert.equal(open.packet.params.url, consent);
+  assert.equal(open.origin, 'https://host.example');
+  standard.receive({id: open.packet.id, result: {}});
+  assert.equal(await opening, true);
+  const checking = standard.events.focus();
+  const read = standard.messages[3].packet;
+  assert.equal(read.method, 'tools/call');
+  assert.equal(read.params.name, 'get_chat_identity');
+  assert.deepEqual(Object.keys(read.params.arguments), []);
+  standard.receive({id: read.id, result: {structuredContent: {status: 'confirmed', employee_name: 'Сотрудник Б'}}});
+  await checking;
+  assert.equal(standard.nodes.status.textContent, 'Сотрудник: Сотрудник Б');
+  assert.equal(standard.nodes['open-service'].href, undefined);
+  standard.receive({id: 98, method: 'ui/resource-teardown', params: {}});
+  assert.equal(standard.messages.at(-1).packet.id, 98);
+  standard.receive({id: 97, method: 'ping'});
+  assert.equal(standard.messages.at(-1).packet.id, 97);
+  assert.deepEqual(Object.keys(standard.messages.at(-1).packet.result), []);
+
+  const hybrid = setup();
+  await hybrid.click();
+  hybrid.respond({structuredContent: {status: 'confirmed', employee_name: 'Сотрудник А'}});
+  await hybrid.events.focus();
+  hybrid.receive(hello);
+  hybrid.receive(waitingResult);
+  hybrid.api.toolOutput = waiting(consent);
+  hybrid.events['openai:set_globals']();
+  assert.equal(hybrid.nodes['open-service'].href, undefined);
+  assert.equal(hybrid.nodes.status.textContent, 'Сотрудник: Сотрудник А');
+
   const t = setup();
   const link = t.nodes['open-service'];
   assert.equal(link.hidden, false);
