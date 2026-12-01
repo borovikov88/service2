@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.test import Client as HttpClient, TestCase
+from django.test import Client as HttpClient, TestCase, TransactionTestCase
 from django.db import connection
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
@@ -347,7 +347,7 @@ class LeadWorkspaceTests(TestCase):
 
 
 @skipUnless(connection.vendor in {'sqlite', 'mysql'}, 'Database work counters require SQLite or MySQL')
-class LeadBoardQueryCostTests(LeadIntakeFixture, TestCase):
+class LeadBoardQueryCostTests(LeadIntakeFixture, TransactionTestCase):
     def setUp(self):
         super().setUp()
         OrganizationAccess.objects.filter(user=self.user, organization=self.org).update(role='owner')
@@ -400,6 +400,13 @@ class LeadBoardQueryCostTests(LeadIntakeFixture, TestCase):
                 for lead, event in zip(leads, events)])
 
     def board_work(self, total):
+        if connection.vendor == 'mysql':
+            # Committed scale fixtures and current statistics make the plan
+            # deterministic. ANALYZE is outside the measured read window and
+            # requires TransactionTestCase because MySQL implicitly commits it.
+            with connection.cursor() as cursor:
+                for model in (CrmLead, CrmLeadSource, CrmInboxEvent, PhoneCall, CallWorkContext):
+                    cursor.execute('ANALYZE TABLE ' + connection.ops.quote_name(model._meta.db_table))
         steps = 0
 
         def progress():
