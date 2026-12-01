@@ -11,6 +11,19 @@ from pool_service.staff_call_models import CallPrivacyHold
 from pool_service.call_processing_models import CallPrivateNumber
 
 
+def _lead_family_exists(rows, *, contributors=False):
+    # Separate indexed equalities keep MySQL from scanning the organization's
+    # entire inbox for every card. An OR/IN locator can be flattened into that
+    # same expensive join by its semijoin optimizer.
+    result = Exists(rows.filter(lead_id=OuterRef('pk'))) | Exists(
+        rows.filter(lead_id=OuterRef('origin_lead_id')))
+    if contributors:
+        confirmed = rows.filter(lead__status='closed', lead__result='duplicate')
+        result |= Exists(confirmed.filter(lead__duplicate_of_id=OuterRef('pk')))
+        result |= Exists(confirmed.filter(lead__duplicate_of_id=OuterRef('origin_lead_id')))
+    return result
+
+
 def card_origins(queryset, organization, *, kind):
     from .crm_lead_access import _private_call_annotations
     calls = PhoneCall.objects.filter(organization=organization).filter(
@@ -25,11 +38,7 @@ def card_origins(queryset, organization, *, kind):
     messages = ConversationMessage.objects.filter(conversation__organization=organization)
     sources = CrmLeadSource.objects.filter(organization=organization,
         lead__organization=organization, inbox__organization=organization, inbox__scope_verified=True)
-    if kind == 'lead':
-        sources = sources.filter(Q(lead_id=OuterRef('pk')) | Q(lead_id=OuterRef('origin_lead_id'))
-            | ((Q(lead__duplicate_of_id=OuterRef('pk')) | Q(lead__duplicate_of_id=OuterRef('origin_lead_id')))
-               & Q(lead__status='closed', lead__result='duplicate')))
-    elif kind == 'deal':
+    if kind == 'deal':
         links = CrmLeadDealLink.objects.filter(organization=organization,
             deal_id=OuterRef(OuterRef('pk')), lead__organization=organization)
         sources = sources.filter(Q(lead_id__in=links.values('lead_id'))
@@ -37,37 +46,25 @@ def card_origins(queryset, organization, *, kind):
             | ((Q(lead__duplicate_of_id__in=links.values('lead_id'))
                 | Q(lead__duplicate_of_id__in=links.values('lead__origin_lead_id')))
                & Q(lead__status='closed', lead__result='duplicate')))
-    else:
+    elif kind != 'lead':
         raise ValueError('Unknown card kind')
     sources = sources.alias(
         _private=Exists(private.filter(pk=OuterRef('inbox__source_id'))),
         _work=Exists(work.filter(pk=OuterRef('inbox__source_id'))),
         _message=Exists(messages.filter(pk=OuterRef('inbox__source_id'))))
     private_sources = sources.filter(inbox__source_type='call', _private=True)
-    if kind == 'lead':
-        # A linked duplicate does not establish the origin of an independent
-        # target card. Its protected events stay hidden in the timeline.
-        private_sources = private_sources.filter(
-            Q(lead_id=OuterRef('pk')) | Q(lead_id=OuterRef('origin_lead_id')))
-    else:
+    if kind == 'deal':
         origin_links = links.exclude(kind='existing')
         private_sources = private_sources.filter(Q(lead_id__in=origin_links.values('lead_id'))
             | Q(lead_id__in=origin_links.values('lead__origin_lead_id')))
     work_sources = sources.filter(Q(inbox__source_type='call', _work=True)
         | Q(inbox__source_type='message', _message=True))
-    context_scope = Q(**{kind + '_id': OuterRef('pk')})
-    if kind == 'lead':
-        context_scope |= Q(lead_id=OuterRef('origin_lead_id')) | (
-            (Q(lead__duplicate_of_id=OuterRef('pk')) | Q(lead__duplicate_of_id=OuterRef('origin_lead_id')))
-            & Q(lead__status='closed', lead__result='duplicate'))
+    context_scope = Q() if kind == 'lead' else Q(deal_id=OuterRef('pk'))
     contexts = CallWorkContext.objects.filter(context_scope, organization=organization,
         call__organization=organization).alias(
         _private=Exists(private.filter(pk=OuterRef('call_id'))),
         _work=Exists(work.filter(pk=OuterRef('call_id'))))
     private_contexts = contexts.filter(_private=True)
-    if kind == 'lead':
-        private_contexts = private_contexts.filter(
-            Q(lead_id=OuterRef('pk')) | Q(lead_id=OuterRef('origin_lead_id')))
     # A converted card also retains explicit call contexts from its source lead.
     if kind == 'deal':
         linked_contexts = CallWorkContext.objects.filter(
@@ -110,11 +107,13 @@ def card_origins(queryset, organization, *, kind):
     message_history = messages.filter(conversation__client__isnull=False).filter(
         Q(conversation__client_id=OuterRef('client_id')) | Q(conversation__client_id=OuterRef('contact_id')))
     return queryset.alias(
-        _origin_private_source=Exists(private_sources),
-        _origin_private_context=Exists(private_contexts),
+        # A private duplicate cannot establish the origin of an independent
+        # target. Only working evidence may come from confirmed contributors.
+        _origin_private_source=_lead_family_exists(private_sources) if kind == 'lead' else Exists(private_sources),
+        _origin_private_context=_lead_family_exists(private_contexts) if kind == 'lead' else Exists(private_contexts),
         _origin_private_link=Exists(private_linked_contexts),
-        _origin_work_source=Exists(work_sources),
-        _origin_work_context=Exists(contexts.filter(_work=True)),
+        _origin_work_source=_lead_family_exists(work_sources, contributors=True) if kind == 'lead' else Exists(work_sources),
+        _origin_work_context=_lead_family_exists(contexts.filter(_work=True), contributors=True) if kind == 'lead' else Exists(contexts.filter(_work=True)),
         _origin_work_route=Exists(routed_work),
         _origin_work_link=Exists(linked_contexts.filter(_work=True)) if kind == 'deal' else Exists(linked_contexts),
         _origin_work_history=Exists(history), _origin_message_history=Exists(message_history))
