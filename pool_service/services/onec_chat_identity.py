@@ -96,6 +96,12 @@ class ChatActor:
     binding_hash: str
 
 
+def validate_author_binding(row, author):
+    """A past confirmation cannot follow a changed author or 1C connection."""
+    if str(row.author_ref) != author or row.connection_binding != binding_key(integration_config()):
+        raise WriteError("Привязка автора или подключение 1С изменились. Нужен новый чат с подтверждением личности.")
+
+
 @transaction.atomic
 def validate(actor, request_row=None):
     if not isinstance(actor, ChatActor):
@@ -113,8 +119,7 @@ def validate(actor, request_row=None):
         if bridge is None or bridge.pk != row.pk:
             raise drafts.DraftUnavailable
     author, _ = mapped_author(row.user_id, row.organization_id)
-    if str(row.author_ref) != author or row.connection_binding != binding_key(integration_config()):
-        raise WriteError("Привязка автора или подключение 1С изменились. Нужен новый чат с подтверждением личности.")
+    validate_author_binding(row, author)
     if request_row is not None and (request_row.chat_identity_id != row.pk or request_row.user_id != row.user_id
                                    or str(request_row.confirmed_author) != author):
         raise drafts.DraftUnavailable

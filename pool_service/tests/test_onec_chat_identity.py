@@ -21,7 +21,7 @@ from django.utils import timezone
 
 from pool_service.models import Employee, FinanceMcpAccessToken, Organization, OrganizationAccess
 from pool_service.onec_draft_models import OneCChatIdentity, OneCDraftRequest, OneCWriteFence
-from pool_service.onec_chat_views import WIDGET_URI, return_url
+from pool_service.onec_chat_views import LEGACY_WIDGET_URI, WIDGET_URI, return_url
 from pool_service.reward_models import OneCAuthorIdentity
 from pool_service.services import onec_chat_identity as identity
 from pool_service.services import onec_chat_oauth as chat_oauth
@@ -475,15 +475,69 @@ class ChatIdentityTests(TestCase):
         response = self.client.post(path, {"account_binding": page.context["account_binding"]})
         self.assertEqual(response.url, callback)
         self.assertEqual(response["Referrer-Policy"], "no-referrer")
-        for url in ("https://chatgpt.com.evil.example/c/x", "http://chatgpt.com/c/x", "https://other@chatgpt.com/c/x", "https://chatgpt.com:444/c/x", "//chatgpt.com/c/x"):
+        for url in ("https://chatgpt.com.evil.example/c/x", "http://chatgpt.com/c/x", "https://other@chatgpt.com/c/x",
+                "https://chatgpt.com:444/c/x", "//chatgpt.com/c/x", " https://chatgpt.com/c/x",
+                "https://chatgpt.com/c/x\\outside", "https://@chatgpt.com/c/x", "https://chatgpt.com/c/x\x7f"):
             self.assertEqual(return_url(url), "")
+
+    def test_host_return_reopens_only_already_confirmed_chat_for_same_employee(self):
+        path = self.confirm()
+        before = OneCChatIdentity.objects.get().confirmed_at
+        callback = "https://chatgpt.com/c/synthetic-confirmed?resume=identity"
+        response = self.client.get(path, {"redirectUrl": callback}, secure=True)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, callback)
+        self.assertEqual(response["Referrer-Policy"], "no-referrer")
+        self.assertEqual(OneCChatIdentity.objects.get().confirmed_at, before)
+        self.client.force_login(self.peer)
+        self.assertEqual(self.client.get(path, {"redirectUrl": callback}, secure=True).status_code, 404)
+        self.assertFalse(self.fresh.posts)
+
+    def test_concurrent_confirmation_pages_keep_their_own_host_return(self):
+        first, second = self.start(chat="first"), self.start(chat="second")
+        self.client.force_login(self.actor)
+        callbacks = ["https://chatgpt.com/c/synthetic-first", "https://chatgpt.com/c/synthetic-second"]
+        pages = [self.client.get(path, {"redirectUrl": callback}, secure=True)
+                 for path, callback in zip((first, second), callbacks)]
+        self.assertEqual(OneCChatIdentity.objects.filter(confirmed_at__isnull=False).count(), 0)
+        for i in (1, 0):
+            response = self.client.post((first, second)[i],
+                {"account_binding": pages[i].context["account_binding"]}, secure=True)
+            self.assertEqual(response.url, callbacks[i])
+        self.assertEqual(OneCChatIdentity.objects.filter(confirmed_at__isnull=False).count(), 2)
+        self.assertFalse(self.fresh.posts)
+
+    def test_changed_author_or_connection_prevents_automatic_return(self):
+        path = self.confirm()
+        callback = "https://chatgpt.com/c/synthetic-confirmed"
+        self.peer_mapping.delete()
+        self.mapping.onec_user_id = self.peer_author
+        self.mapping.save(update_fields=["onec_user_id"])
+        response = self.client.get(path, {"redirectUrl": callback}, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["done"])
+        self.assertIn("Нужен новый чат", response.context["message"])
+        self.mapping.onec_user_id = self.author
+        self.mapping.save(update_fields=["onec_user_id"])
+        with override_settings(ONEC_MCP_DRAFT_USERNAME="different-draft-service"):
+            response = self.client.get(path, {"redirectUrl": callback}, secure=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(response.context["done"])
+            self.assertIn("Нужен новый чат", response.context["message"])
+        self.assertFalse(self.fresh.posts)
 
     def test_confirmation_link_does_not_reconnect_or_execute_pending_business_actions(self):
         tools = self.rpc("tools/list", {}).json()["result"]["tools"]
         links = set()
         for tool in tools:
-            self.assertNotIn("openai/outputTemplate", tool["_meta"])
-            self.assertNotIn("openai/widgetAccessible", tool["_meta"])
+            if tool["name"] == "get_chat_identity":
+                self.assertEqual(tool["_meta"]["openai/outputTemplate"], WIDGET_URI)
+                self.assertTrue(tool["_meta"]["openai/widgetAccessible"])
+                self.assertEqual(tool["_meta"]["ui"], {"resourceUri": WIDGET_URI, "visibility": ["model", "app"]})
+            else:
+                self.assertNotIn("openai/outputTemplate", tool["_meta"])
+                self.assertNotIn("openai/widgetAccessible", tool["_meta"])
+                self.assertEqual(tool["_meta"]["ui"]["visibility"], ["model"])
             response = self.rpc("tools/call", {"name": tool["name"], "arguments": {},
                 "_meta": {"openai/session": "chat-native", "openai/subject": "person-a"}})
             self.assertEqual(response.status_code, 200)
@@ -500,11 +554,18 @@ class ChatIdentityTests(TestCase):
         self.assertIsNone(row.confirmed_at)
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
-        self.assertEqual(self.rpc("resources/list", {}).json()["result"]["resources"], [])
-        # Previously rendered cards can still resolve their template.
+        resources = self.rpc("resources/list", {}).json()["result"]["resources"]
+        self.assertEqual([resource["uri"] for resource in resources], [WIDGET_URI])
+        self.assertEqual(resources[0]["mimeType"], "text/html;profile=mcp-app")
         content = self.rpc("resources/read", {"uri": WIDGET_URI}).json()["result"]["contents"][0]
+        self.assertEqual(content["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("openExternal", content["text"])
+        self.assertIn('data-confirmation-origin="' + SITE + '"', content["text"])
         self.assertIn("redirect_domains", content["_meta"]["openai/widgetCSP"])
+        # Previously rendered cards can still resolve their template.
+        legacy = self.rpc("resources/read", {"uri": LEGACY_WIDGET_URI}).json()["result"]["contents"][0]
+        self.assertEqual(legacy["uri"], LEGACY_WIDGET_URI)
+        self.assertEqual(legacy["mimeType"], "text/html+skybridge")
         self.assertNotIn("ticket", json.dumps(tools))
         self.client.force_login(self.actor)
         self.assertContains(self.client.get(reverse("onec_drafts_home")), "подтвердите личность")
@@ -521,7 +582,8 @@ class ChatIdentityTests(TestCase):
                 result = response.json()["result"]
                 self.assertEqual(result["protocolVersion"], expected)
                 self.assertEqual(response["MCP-Protocol-Version"], expected)
-                self.assertIn("show the returned confirmation_url as a Markdown link", result["instructions"])
+                self.assertIn("host-provided return URL", result["instructions"])
+                self.assertIn("Never construct a conversation URL from openai/session", result["instructions"])
                 self.assertIn("Do not reconnect an already connected account", result["instructions"])
                 blocked = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc,
                     "_meta": {"openai/session": "chat-version", "openai/subject": "person-a"}}, version=expected)
