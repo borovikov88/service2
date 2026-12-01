@@ -150,7 +150,7 @@ class ChatIdentityTests(TestCase):
                     params = parse_keqv_list(parse_http_list(challenges[0][7:]))
                     self.assertEqual(params["error"], "insufficient_scope")
                     self.assertTrue(params["error_description"])
-                    self.assertEqual(params["scope"], "service2.onec.drafts")
+                    self.assertEqual(params["scope"].split(), ["service2.onec.drafts", "offline_access"])
                     self.assertEqual(params["resource_metadata"], SITE + "/.well-known/oauth-protected-resource/mcp/1c-drafts")
             begin.assert_not_called()
             self.assertEqual(writes.mock_calls, [])
@@ -169,7 +169,7 @@ class ChatIdentityTests(TestCase):
         params = parse_keqv_list(parse_http_list(challenge[7:]))
         self.assertEqual(params["error"], "invalid_token")
         self.assertTrue(params["error_description"])
-        self.assertEqual(params["scope"], "service2.onec.drafts")
+        self.assertEqual(params["scope"].split(), ["service2.onec.drafts", "offline_access"])
         self.assertEqual(params["resource_metadata"], SITE + "/.well-known/oauth-protected-resource/mcp/1c-drafts")
         self.assertFalse(OneCChatIdentity.objects.exists())
         self.assertFalse(self.fresh.posts)
@@ -615,15 +615,20 @@ class ChatOAuthTests(TestCase):
     call = ChatIdentityTests.call
     confirmation_link = ChatIdentityTests.confirmation_link
     chat_scope = ChatIdentityTests.chat_scope
+    start = ChatIdentityTests.start
+    confirm = ChatIdentityTests.confirm
 
     def authorize_params(self, scope=None, **kwargs):
         scope = scope or self.chat_scope(self.call(**kwargs))
+        return self.connection_params("service2.onec.drafts offline_access " + scope)
+
+    def connection_params(self, scopes):
         verifier = "p" * 48
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         return {"client_id": self.app.client_id, "redirect_uri": first_author.REDIRECT,
             "resource": SITE + "/mcp/1c-drafts", "response_type": "code", "state": "synthetic-step-up",
             "code_challenge_method": "S256", "code_challenge": challenge,
-            "scope": "service2.onec.drafts offline_access " + scope}
+            "scope": scopes}
 
     def exchange(self, params, code, **extra):
         body = {"grant_type": "authorization_code", "client_id": self.app.client_id,
@@ -646,6 +651,43 @@ class ChatOAuthTests(TestCase):
         response = self.exchange(params, code)
         self.assertEqual(response.status_code, 200, response.content)
         return response.json(), params, code
+
+    def test_normal_connection_renews_after_expiry_without_another_name_prompt(self):
+        metadata = self.client.get("/.well-known/oauth-protected-resource/mcp/1c-drafts").json()
+        self.assertEqual(metadata["scopes_supported"], ["service2.onec.drafts", "offline_access"])
+        params = self.connection_params(" ".join(metadata["scopes_supported"]))
+        self.client.force_login(self.actor)
+        consent = self.client.get("/oauth/finance/authorize", params, secure=True)
+        self.assertContains(consent, "автоматически продлевать это подключение")
+        tokens, _, _ = self.approve(user=self.actor, params=params)
+        self.assertEqual(tokens["expires_in"], 1200)
+        self.confirm(user=self.peer, token=tokens["access_token"])
+        now = timezone.now()
+        with patch("django.utils.timezone.now", return_value=now + timedelta(minutes=15)):
+            self.assertEqual(self.call(token=tokens["access_token"])["structuredContent"]["employee_name"], "Сотрудник Б")
+        with patch("django.utils.timezone.now", return_value=now + timedelta(minutes=21)):
+            expired = self.rpc("tools/call", {"name": "get_chat_identity", "arguments": {}}, tokens["access_token"])
+            self.assertEqual(expired.status_code, 401)
+            body = {"grant_type": "refresh_token", "client_id": self.app.client_id, "resource": params["resource"],
+                    "refresh_token": tokens["refresh_token"]}
+            response = self.client.post("/oauth/finance/token", urlencode(body), content_type="application/x-www-form-urlencoded")
+            self.assertEqual(response.status_code, 200, response.content)
+            renewed = response.json()
+            self.assertEqual(renewed["expires_in"], 1200)
+            self.assertNotEqual(renewed["refresh_token"], tokens["refresh_token"])
+            self.assertEqual(self.call(token=renewed["access_token"])["structuredContent"]["employee_name"], "Сотрудник Б")
+            self.assertEqual(OneCChatIdentity.objects.count(), 1)
+            self.confirmation_link(self.call(chat="other", token=renewed["access_token"]))
+        self.assertFalse(self.fresh.posts)
+
+    def test_basic_connection_never_gains_unapproved_refresh_access(self):
+        params = self.connection_params("service2.onec.drafts")
+        self.client.force_login(self.actor)
+        consent = self.client.get("/oauth/finance/authorize", params, secure=True)
+        self.assertNotContains(consent, "автоматически продлевать это подключение")
+        tokens, _, _ = self.approve(user=self.actor, params=params)
+        self.assertEqual(tokens["expires_in"], 1200)
+        self.assertNotIn("refresh_token", tokens)
 
     def test_oauth_callback_preserves_original_grant_and_confirms_exact_chat_author(self):
         source = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
@@ -857,6 +899,7 @@ class ChatIdentityLockTests(TransactionTestCase):
     start = ChatIdentityTests.start
     confirmation_link = ChatIdentityTests.confirmation_link
     chat_scope = ChatIdentityTests.chat_scope
+    connection_params = ChatOAuthTests.connection_params
 
     @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_concurrent_oauth_approval_issues_only_one_new_grant(self):
