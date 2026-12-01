@@ -53,6 +53,7 @@ def review_plan(row, choices):
             body = _item_payload(writer, source, str(uuid.uuid4()))
             cards.append({"article": source["article"], "unit": source["unit"], "unit_ref": body["ЕдиницаИзмерения_Key"],
                           "group": source.get("group", ""), "group_ref": body.get("Parent_Key", ""),
+                          "item_type": body["ТипНоменклатуры"], "vat_category": body["ВидСтавкиНДС"],
                           "body_digest": _intent_digest(_canonical_body(body, source))})
         return {"digest": _intent_digest(cards), "cards": cards, "message": ""}
     writer.choices = choices
@@ -185,8 +186,13 @@ def _item_payload(writer, item, key):
     limits = writer.text_limits(ITEMS)
     if len(item["article"]) > limits.get("Артикул", len(item["article"])) or len(name) > limits.get("НаименованиеПолное", len(name)):
         raise WriteError("Артикул или полное название длиннее допустимого в 1С.")
+    from .onec_trade_tax import CATEGORIES
+    category = item.get("vat_category")
+    item_type = item.get("item_type", "Запас")
+    if category not in CATEGORIES or item_type not in {"Запас", "Услуга", "Работа"}:
+        raise WriteError("Для новой карточки укажите вид НДС: Общая, Пониженная, Нулевая или БезНДС; и тип: Запас, Услуга или Работа.")
     body = {"Ref_Key": key, "Артикул": item["article"], "Description": name[:limits.get("Description")], "НаименованиеПолное": name,
-            "ТипНоменклатуры": "Запас", "ЕдиницаИзмерения_Key": guid(unit["Ref_Key"]), "IsFolder": False}
+            "ТипНоменклатуры": item_type, "ВидСтавкиНДС": category, "ЕдиницаИзмерения_Key": guid(unit["Ref_Key"]), "IsFolder": False}
     if item.get("group"):
         group = writer.active(ITEMS, [], text_filter("Description", item["group"]) + " and IsFolder eq true", folder=True)
         if not group:
@@ -317,6 +323,19 @@ def _verify(writer, entity, fence, body, row, identity, status):
         compare_contents = False
         status = "exists" if fence.is_existing else "verified"
     receipt = _result(entity, remote, status, include_author=direct_document)
+    from .onec_trade_tax import TRADE
+    complete_tax = ((not direct_document or (row.document_snapshot or {}).get("trade_version") == 2)
+                    and "СуммаВключаетНДС" in body and "СуммаДокумента" in body and body.get("Запасы")
+                    and all({"СтавкаНДС_Key", "СуммаНДС", "Всего"} <= line.keys() for line in body["Запасы"]))
+    if entity in TRADE and compare_contents and not complete_tax:
+        receipt["tax_verification"] = "not_in_original_plan"
+    if entity in TRADE and compare_contents and complete_tax:
+        receipt["tax_verification"] = "creation_fields"
+        receipt["amounts"] = {"total": str(remote["СуммаДокумента"]),
+            "vat": str(sum(Decimal(str(line["СуммаНДС"])) for line in remote["Запасы"])),
+            "price_includes_vat": remote["СуммаВключаетНДС"],
+            "lines": [{"vat_rate_ref": line["СтавкаНДС_Key"], "vat": str(line["СуммаНДС"]),
+                       "total": str(line["Всего"])} for line in remote["Запасы"]]}
     if direct_document:
         receipt["verification"] = "creation_fields" if compare_contents else "document_identity"
     if not fence.verified_at:
@@ -359,9 +378,10 @@ def _document_snapshot(row, writer, authenticated):
             _check_actor(authenticated, row)
             locked = OneCDraftRequest.objects.select_for_update().get(pk=row.pk)
             if locked.document_snapshot is None:
-                locked.document_snapshot = {"entity": entity, "body": body}
+                locked.document_snapshot = {"entity": entity, "body": body, "trade_version": 2}
                 locked.save(update_fields=["document_snapshot"])
             snapshot = locked.document_snapshot
+    row.document_snapshot = snapshot
     entity, body = snapshot["entity"], snapshot["body"]
     _draft_schema(writer, entity)
     writer.schema(entity, body)
@@ -406,6 +426,11 @@ def _run_one(row, writer, source, position, authenticated=None):
             raise WriteError("Состав или реквизиты из 1С изменились после подтверждения. Требуется сверка.")
         identity = _identity(row, entity, body)
     token = _fence_key(writer, entity, identity)
+    if row.kind == "document" and not OneCWriteFence.objects.filter(pk=token).exists():
+        from .onec_trade_tax import TRADE, require_complete_snapshot
+        if direct_document and entity in TRADE and (row.document_snapshot or {}).get("trade_version") != 2:
+            raise WriteError("Старый план документа не проверен новым расчётом НДС. Подготовьте новый запрос; запись не выполнялась.")
+        require_complete_snapshot(entity, body)
     fence = None
     prior_claim = OneCWriteFence.objects.filter(pk=token).first()
     if not prior_claim:

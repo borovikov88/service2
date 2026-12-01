@@ -217,6 +217,30 @@ class FreshWriter:
             raise TransportFailure("Ответ поиска 1С неполон.")
         return rows
 
+    def latest(self, entity, fields, where, before):
+        """Bounded effective-date lookup, scoped by the caller's exact organization."""
+        from datetime import datetime
+        try:
+            cutoff = datetime.fromisoformat(before)
+            if cutoff.tzinfo is not None:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise WriteError("Дата документа должна быть локальной датой учёта 1С.") from None
+        self.schema(entity, ["Period", *fields])
+        raw, _ = self._call("GET", entity, query={"$select": ",".join(fields),
+            "$filter": where + " and Period le datetime'" + cutoff.isoformat() + "'",
+            "$orderby": "Period desc", "$top": "2"})
+        try:
+            rows, _ = diagnostic._payload_page(raw)
+            if len(rows) > 2 or any(not isinstance(row, dict) or not set(fields) <= row.keys() for row in rows):
+                raise ValueError
+            dates = [datetime.fromisoformat(row["Period"]) for row in rows]
+            if any(d.tzinfo is not None or d > cutoff for d in dates) or (len(dates) > 1 and dates[0] <= dates[1]):
+                raise ValueError
+        except (diagnostic.OneCDiagnosticError, ValueError, TypeError):
+            raise WriteError("Неоднозначная или неполная история настроек НДС в 1С.") from None
+        return rows[0] if rows else None
+
     def active(self, entity, fields, where, *, folder=None):
         fields = list(dict.fromkeys(["Ref_Key", "DeletionMark", *fields, *(["IsFolder"] if folder is not None else [])]))
         rows = self.rows(entity, fields, where)

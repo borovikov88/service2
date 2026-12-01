@@ -57,7 +57,8 @@ class FirstAuthorTests(TestCase):
         self.enterContext(patch.dict(SCHEMA[ORDER], {AUTHOR: "Edm.Guid"}))
         self.enterContext(patch("pool_service.services.onec_write_connection.build_opener", return_value=self.fresh))
         self.doc = {"document_type": "ЗаказПоставщику", "organization": "Организация", "counterparty": "Поставщик",
-                    "lines": [{"item": "Товар", "article": "001", "quantity": "1"}]}
+                    "currency": "RUB", "tax": {"price_includes_vat": True, "default_rate": "Без НДС"},
+                    "lines": [{"item": "Товар", "article": "001", "quantity": "1", "price": "1"}]}
 
     def token(self, policy=ONEC_DRAFTS, actor=None):
         scope, resource = policy.scope, SITE+"/"+policy.path
@@ -297,7 +298,7 @@ class FirstAuthorTests(TestCase):
     def test_catalog_confirmation_is_owned_and_works_without_tickets(self):
         self.client.force_login(self.actor)
         token = self.token()
-        result = self.call("request_nomenclature", {"name":"Тест", "unit":"шт", "article":"002"}, token)
+        result = self.call("request_nomenclature", {"name":"Тест", "vat_category":"Общая", "unit":"шт", "article":"002"}, token)
         self.assertFalse(result["isError"], result)
         args = {"request_id": result["structuredContent"]["request_id"]}
         self.assertTrue(self.call("create_1c_nomenclature", args, token)["isError"])
@@ -308,4 +309,47 @@ class FirstAuthorTests(TestCase):
         OrganizationAccess.objects.create(user=peer, organization=self.org, role="manager")
         self.assertTrue(self.call("create_1c_nomenclature", args, self.token(actor=peer))["isError"])
         self.assertFalse(self.call("create_1c_nomenclature", args, token)["isError"])
+        self.assertEqual(len(self.fresh.posts), 1)
+
+    def test_legacy_unattempted_snapshot_is_rejected_without_post(self):
+        from pool_service.services.onec_write_connection import WriteError
+        token = self.token()
+        with patch("pool_service.services.onec_write_requests._claim", side_effect=WriteError("before claim")):
+            self.assertTrue(self.call("create_1c_document", self.doc, token)["isError"])
+        row = OneCDraftRequest.objects.get()
+        row.document_snapshot.pop("trade_version")
+        row.save(update_fields=["document_snapshot"])
+        result = self.call("create_1c_document", self.doc, token)
+        self.assertTrue(result["isError"])
+        self.assertIn("Старый план", result["content"][0]["text"])
+        self.assertFalse(self.fresh.posts)
+
+    def test_legacy_uncertain_snapshot_reconciles_without_claiming_vat_verification(self):
+        self.doc.update(source_number="SYNTH-LEGACY", source_date="2026-01-02")
+        token = self.token()
+        self.fresh.lose_response = True
+        self.assertTrue(self.call("create_1c_document", self.doc, token)["isError"])
+        row = OneCDraftRequest.objects.get()
+        row.document_snapshot.pop("trade_version")
+        body = row.document_snapshot["body"]
+        body.pop("СуммаВключаетНДС")
+        for line in body["Запасы"]:
+            line.pop("СуммаНДС")
+            line.pop("СтавкаНДС_Key")
+        row.save(update_fields=["document_snapshot"])
+        result = self.call("create_1c_document", self.doc, token)
+        self.assertFalse(result["isError"], result)
+        receipt = result["structuredContent"]["results"][0]
+        self.assertEqual(receipt["tax_verification"], "not_in_original_plan")
+        self.assertNotIn("amounts", receipt)
+        self.assertEqual(len(self.fresh.posts), 1)
+
+    def test_tax_readback_mismatch_blocks_retry_and_never_reposts(self):
+        token = self.token()
+        self.fresh.lose_response = True
+        self.assertTrue(self.call("create_1c_document", self.doc, token)["isError"])
+        self.fresh.objects[ORDER][0]["Запасы"][0]["СуммаНДС"] = "1"
+        self.assertTrue(self.call("create_1c_document", self.doc, token)["isError"])
+        self.assertTrue(OneCWriteFence.objects.get().mismatch)
+        self.assertTrue(self.call("create_1c_document", self.doc, token)["isError"])
         self.assertEqual(len(self.fresh.posts), 1)
