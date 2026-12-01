@@ -899,6 +899,7 @@ class ChatIdentityLockTests(TransactionTestCase):
     start = ChatIdentityTests.start
     confirmation_link = ChatIdentityTests.confirmation_link
     chat_scope = ChatIdentityTests.chat_scope
+    connection_params = ChatOAuthTests.connection_params
 
     @skipUnlessDBFeature("has_select_for_update_nowait")
     def test_concurrent_oauth_approval_issues_only_one_new_grant(self):
