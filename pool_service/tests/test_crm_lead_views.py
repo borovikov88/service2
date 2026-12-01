@@ -400,13 +400,13 @@ class LeadBoardQueryCostTests(LeadIntakeFixture, TransactionTestCase):
                 for lead, event in zip(leads, events)])
 
     def board_work(self, total):
-        if connection.vendor == 'mysql':
-            # Committed scale fixtures and current statistics make the plan
-            # deterministic. ANALYZE is outside the measured read window and
-            # requires TransactionTestCase because MySQL implicitly commits it.
-            with connection.cursor() as cursor:
-                for model in (CrmLead, CrmLeadSource, CrmInboxEvent, PhoneCall, CallWorkContext):
-                    cursor.execute('ANALYZE TABLE ' + connection.ops.quote_name(model._meta.db_table))
+        # Committed scale fixtures and current statistics make plans independent
+        # of historical index creation order. ANALYZE is outside the measured
+        # window and requires TransactionTestCase (MySQL implicitly commits it).
+        with connection.cursor() as cursor:
+            analyze = 'ANALYZE TABLE ' if connection.vendor == 'mysql' else 'ANALYZE '
+            for model in (CrmLead, CrmLeadSource, CrmInboxEvent, PhoneCall, CallWorkContext):
+                cursor.execute(analyze + connection.ops.quote_name(model._meta.db_table))
         steps = 0
 
         def progress():
@@ -444,6 +444,12 @@ class LeadBoardQueryCostTests(LeadIntakeFixture, TransactionTestCase):
         self.assertGreater(small, 0)
         self.assertLess(large, small * 6,
                         'Four times more leads must not produce quadratic database work')
+        if connection.vendor == 'mysql':
+            # Repeated checks for the 50 displayed cards can mask a quadratic
+            # query in the growth ratio. Bound total work as well (the indexed
+            # implementation uses fewer than 40,000 reads for this fixture).
+            self.assertLess(large, 513 * 200,
+                            'Opening a bounded board must use indexed source checks')
 
     def test_source_history_does_not_make_board_quadratic(self):
         self.check_growth(contexts=False)
