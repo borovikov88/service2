@@ -17,7 +17,8 @@ from pool_service.services.onec_draft_requests import DraftUnavailable, is_staff
 from pool_service.services.onec_write_connection import WriteError
 
 LEGACY_WIDGET_URI = "ui://rovik/onec-chat-identity-v1.html"
-WIDGET_URI = "ui://rovik/onec-chat-identity-v2.html"
+PREVIOUS_WIDGET_URI = "ui://rovik/onec-chat-identity-v2.html"
+WIDGET_URI = "ui://rovik/onec-chat-identity-v3.html"
 
 
 def confirmation_origin():
