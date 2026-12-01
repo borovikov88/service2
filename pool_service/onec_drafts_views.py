@@ -13,7 +13,8 @@ from django.views.decorators.http import require_http_methods
 
 from pool_service import onec_diagnostic_mcp_views as transport
 from pool_service.operations_mcp_auth import (
-    ONEC_DRAFTS, OperationsMcpOAuthError, authenticate_bearer_header, is_enabled, protected_resource_metadata_url,
+    ONEC_DRAFTS, ONEC_DRAFTS_CONNECTION_SCOPES, OperationsMcpOAuthError,
+    authenticate_bearer_header, is_enabled, protected_resource_metadata_url,
 )
 from pool_service.services import onec_draft_requests as drafts
 from pool_service.services import onec_write_requests as writes
@@ -101,8 +102,9 @@ def _connected_tools():
 
 
 def _auth_challenge(*, error):
+    scopes = " ".join(ONEC_DRAFTS_CONNECTION_SCOPES)
     return (f'Bearer resource_metadata="{protected_resource_metadata_url(ONEC_DRAFTS)}", '
-            f'scope="{ONEC_DRAFTS.scope}", error="{error}", '
+            f'scope="{scopes}", error="{error}", '
             'error_description="Connect Rovik to access 1C drafts"')
 
 
