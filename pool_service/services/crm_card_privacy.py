@@ -5,7 +5,7 @@ does not call card/read policies: call authority itself depends on those cards.
 """
 from django.db.models import Exists, OuterRef, Q
 from pool_service.communication_models import ChannelConnection, ConversationMessage, PhoneCall
-from pool_service.crm_commercial_models import CrmCommunicationRoute, CrmLeadSource, CrmLeadDealLink
+from pool_service.crm_commercial_models import CrmCommunicationRoute, CrmLead, CrmLeadSource, CrmLeadDealLink
 from pool_service.staff_call_models import CallWorkContext
 from pool_service.staff_call_models import CallPrivacyHold
 from pool_service.call_processing_models import CallPrivateNumber
@@ -26,9 +26,18 @@ def card_origins(queryset, organization, *, kind):
     sources = CrmLeadSource.objects.filter(organization=organization,
         lead__organization=organization, inbox__organization=organization, inbox__scope_verified=True)
     if kind == 'lead':
-        sources = sources.filter(Q(lead_id=OuterRef('pk')) | Q(lead_id=OuterRef('origin_lead_id'))
-            | ((Q(lead__duplicate_of_id=OuterRef('pk')) | Q(lead__duplicate_of_id=OuterRef('origin_lead_id')))
-               & Q(lead__status='closed', lead__result='duplicate')))
+        # Locate this family's keys before joining tenant/source predicates.
+        # Otherwise a planner can start at every inbox row in the organization
+        # for EACH card, even when that card has only one source.
+        contributors = CrmLead.objects.filter(
+            Q(duplicate_of_id=OuterRef(OuterRef(OuterRef('pk'))))
+            | Q(duplicate_of_id=OuterRef(OuterRef(OuterRef('origin_lead_id')))),
+            status='closed', result='duplicate')
+        source_ids = CrmLeadSource.objects.filter(
+            Q(lead_id=OuterRef(OuterRef('pk')))
+            | Q(lead_id=OuterRef(OuterRef('origin_lead_id')))
+            | Q(lead_id__in=contributors.values('pk')))
+        sources = sources.filter(pk__in=source_ids.values('pk'))
     elif kind == 'deal':
         links = CrmLeadDealLink.objects.filter(organization=organization,
             deal_id=OuterRef(OuterRef('pk')), lead__organization=organization)
@@ -57,9 +66,11 @@ def card_origins(queryset, organization, *, kind):
         | Q(inbox__source_type='message', _message=True))
     context_scope = Q(**{kind + '_id': OuterRef('pk')})
     if kind == 'lead':
-        context_scope |= Q(lead_id=OuterRef('origin_lead_id')) | (
-            (Q(lead__duplicate_of_id=OuterRef('pk')) | Q(lead__duplicate_of_id=OuterRef('origin_lead_id')))
-            & Q(lead__status='closed', lead__result='duplicate'))
+        context_ids = CallWorkContext.objects.filter(
+            Q(lead_id=OuterRef(OuterRef('pk')))
+            | Q(lead_id=OuterRef(OuterRef('origin_lead_id')))
+            | Q(lead_id__in=contributors.values('pk')))
+        context_scope = Q(pk__in=context_ids.values('pk'))
     contexts = CallWorkContext.objects.filter(context_scope, organization=organization,
         call__organization=organization).alias(
         _private=Exists(private.filter(pk=OuterRef('call_id'))),

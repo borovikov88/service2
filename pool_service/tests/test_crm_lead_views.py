@@ -1,5 +1,7 @@
 """Synthetic HTTP acceptance for the lead -> qualified deals vertical slice."""
+from copy import deepcopy
 from datetime import timedelta
+from unittest import skipUnless
 import json
 import uuid
 from unittest.mock import patch
@@ -8,11 +10,17 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.test import Client as HttpClient, TestCase
 from django.db import connection
+from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
-from pool_service.crm_commercial_models import CrmAccess, CrmDeal, CrmLead, CrmLeadDealLink, CrmPipeline
+from pool_service.crm_commercial_models import CrmAccess, CrmDeal, CrmLead, CrmLeadDealLink, CrmLeadSource, CrmPipeline
+from pool_service.call_processing_models import CallPrivateNumber
+from pool_service.communication_models import PhoneCall
+from pool_service.crm_inbox_models import CrmInboxEvent
+from pool_service.staff_call_models import CallWorkContext
+from pool_service.tests.test_crm_lead_intake import LeadIntakeFixture
 from pool_service.models import Client, Employee, Organization, OrganizationAccess, ServiceTask
 from pool_service.services.crm_pilot_activation import activate_owner_pilot
 
@@ -336,3 +344,102 @@ class LeadWorkspaceTests(TestCase):
         for css in ("desktop-sidebar__subnav", "crm-nav__menu", "mobile-submenu__body"):
             menu = html.split('class="' + css + '"', 1)[1]
             self.assertLess(menu.index("Лиды"), menu.index("Сделки"))
+
+
+@skipUnless(connection.vendor in {'sqlite', 'mysql'}, 'Database work counters require SQLite or MySQL')
+class LeadBoardQueryCostTests(LeadIntakeFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        OrganizationAccess.objects.filter(user=self.user, organization=self.org).update(role='owner')
+        self.mapped_call()
+        self.deliver('call')
+        self.seed_call = PhoneCall.objects.get()
+        self.seed_lead = CrmLead.objects.get()
+        self.seed_event = CrmInboxEvent.objects.get()
+        # An unrelated privacy rule must not make every card scan the whole inbox.
+        CallPrivateNumber.objects.create(organization=self.org, owner=self.user, phone_key='9990000000')
+        self.client.force_login(self.user)
+
+    @staticmethod
+    def clone(obj, **changes):
+        fields = {field.attname: deepcopy(getattr(obj, field.attname))
+                  for field in obj._meta.concrete_fields if not field.primary_key}
+        return type(obj)(**{**fields, **changes})
+
+    @staticmethod
+    def insert_rows(rows, key):
+        model = type(rows[0])
+        QuerySet(model).bulk_create(rows)
+        # MySQL does not return auto-generated IDs from bulk_create.
+        ids = dict(model.objects.filter(**{key + '__in': [getattr(row, key) for row in rows]})
+                   .values_list(key, 'pk'))
+        for row in rows:
+            row.pk = ids[getattr(row, key)]
+
+    def add_rows(self, start, stop, *, contexts):
+        calls, leads = [], []
+        for index in range(start, stop):
+            external = f'synthetic-board-cost-{index}'
+            calls.append(self.clone(self.seed_call, external_id=external,
+                                    intake_scope={**self.seed_call.intake_scope, 'external': external}))
+            leads.append(self.clone(self.seed_lead, title=external,
+                                    identity_origin='manual' if contexts else 'incoming'))
+        # Trusted synthetic scale fixtures; no command or production writes.
+        self.insert_rows(calls, 'external_id')
+        self.insert_rows(leads, 'title')
+        if contexts:
+            QuerySet(CallWorkContext).bulk_create([
+                CallWorkContext(organization=self.org, call=call, lead=lead, changed_by=self.user)
+                for call, lead in zip(calls, leads)])
+        else:
+            events = [self.clone(self.seed_event, source_id=call.pk, source_key=call.external_id,
+                                 external_id=call.external_id) for call in calls]
+            self.insert_rows(events, 'source_key')
+            QuerySet(CrmLeadSource).bulk_create([
+                CrmLeadSource(organization=self.org, lead=lead, inbox=event)
+                for lead, event in zip(leads, events)])
+
+    def board_work(self, total):
+        steps = 0
+
+        def progress():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        def mysql_reads():
+            with connection.cursor() as cursor:
+                cursor.execute("SHOW SESSION STATUS LIKE 'Handler_read%'")
+                return sum(int(value) for _name, value in cursor.fetchall())
+
+        if connection.vendor == 'sqlite':
+            connection.connection.set_progress_handler(progress, 1000)
+        else:
+            before = mysql_reads()
+        try:
+            response = self.client.get(reverse('crm_live_lead_data'),
+                                       {'org_id': self.org.pk, 'layout': 'board'})
+        finally:
+            if connection.vendor == 'sqlite':
+                connection.connection.set_progress_handler(None, 0)
+        if connection.vendor == 'mysql':
+            steps = mysql_reads() - before
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['total'], total)
+        self.assertEqual(len(response.json()['leads']), 50)
+        return steps
+
+    def check_growth(self, *, contexts):
+        self.add_rows(0, 128, contexts=contexts)
+        small = self.board_work(129)
+        self.add_rows(128, 512, contexts=contexts)
+        large = self.board_work(513)
+        self.assertGreater(small, 0)
+        self.assertLess(large, small * 6,
+                        'Four times more leads must not produce quadratic database work')
+
+    def test_source_history_does_not_make_board_quadratic(self):
+        self.check_growth(contexts=False)
+
+    def test_call_contexts_do_not_make_board_quadratic(self):
+        self.check_growth(contexts=True)
