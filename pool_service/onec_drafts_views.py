@@ -26,6 +26,21 @@ from pool_service.onec_chat_views import LEGACY_WIDGET_URI, PREVIOUS_WIDGET_URI,
 
 MCP_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = transport.SUPPORTED_PROTOCOL_VERSIONS | {MCP_PROTOCOL_VERSION}
+CHAT_WORKFLOW_INSTRUCTIONS = (
+    " Keep document and catalog operations in MCP. A validation error, unsupported document profile, "
+    "or denied operation is not a request for browser login. Report the exact blocker in chat and "
+    "resolve the reported data or configuration issue. Do not switch to a browser, ask for a Service2/1C "
+    "login or password, or reconnect the app to work around an MCP error. Only an explicit OAuth "
+    "challenge or confirmation_required calls for its corresponding connection or chat-consent flow. "
+    "If a write result is uncertain, reconcile the same MCP request; never create a replacement "
+    "document through another route."
+)
+CHAT_BLOCKED_GUIDANCE = (
+    "Этот ответ не запрашивает вход в веб-кабинет. Сообщите указанную причину в чате и устраните её "
+    "через MCP или настройку сервиса. Не переходите в браузер, не запрашивайте логин/пароль Service2 "
+    "или 1С и не переподключайте приложение для обхода отказа. При неизвестном результате записи "
+    "сверяйте тот же запрос MCP; не создавайте документ повторно другим способом."
+)
 
 
 def _obj(properties, required):
@@ -102,6 +117,8 @@ def _connected_tools():
         tool.setdefault("_meta", {})["securitySchemes"] = tool["securitySchemes"]
         if tool["name"] != "get_chat_identity":
             tool["_meta"]["ui"] = {"visibility": ["model"]}
+            if chat_identity.enabled():
+                tool["description"] += " При ошибке сообщите её причину в чате; не переходите к входу в веб-кабинет и не запрашивайте логин/пароль."
     return tools
 
 
@@ -157,9 +174,17 @@ def _connected_call(request, tool, arguments, authenticated, metadata=None):
         if chat_identity.enabled():
             chat_identity.validate(authenticated)
     except (drafts.DraftUnavailable, WriteError, InvalidIntent) as exc:
-        return _result(str(exc) or "Запрос недоступен для этого сотрудника.", error=True)
+        message = str(exc) or "Запрос недоступен для этого сотрудника."
+        if chat_identity.enabled():
+            return {**_result(message + "\n\n" + CHAT_BLOCKED_GUIDANCE, error=True),
+                    "structuredContent": {"status": "operation_blocked", "message": message,
+                        "next_action": "resolve_reported_issue_in_chat"}}
+        return _result(message, error=True)
     failed = any(item["status"] in {"unconfirmed", "author_not_empty", "author_mismatch"} for item in outcome.get("results", []))
-    return {**_result(json.dumps(outcome, ensure_ascii=False), error=failed), "structuredContent": outcome}
+    result = {**_result(json.dumps(outcome, ensure_ascii=False), error=failed), "structuredContent": outcome}
+    if failed and chat_identity.enabled():
+        result["content"].append({"type": "text", "text": CHAT_BLOCKED_GUIDANCE})
+    return result
 
 
 def _tools(request):
@@ -227,9 +252,9 @@ def onec_drafts_mcp(request):
         version = params["protocolVersion"] if params["protocolVersion"] in SUPPORTED_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
         if connected:
             if chat_identity.enabled():
-                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.5"},
+                return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "5.6"},
                     "capabilities": {"tools": {}, "resources": {}},
-                    "instructions": "Call get_chat_identity at the start of every chat and after returning from Service2 consent. Identity is bound to this conversation, never infer it from names in messages. For confirmation_required, direct the employee to Open Service2 in the tool's UI; it uses the host-provided return URL. Consent is given once on the Service2 page, not by opening it. Do not duplicate the UI with a Markdown link unless the UI is unavailable or the employee requests it; then show the returned confirmation_url unchanged and explain that a plain link requires a manual return. A component timeout means the UI is unavailable. Use the existing unexpired link for this same chat. Never construct a conversation URL from openai/session. OAuth connects the app initially; chat consent does not reconnect it. Do not reconnect an already connected account for chat confirmation, open the private link with browsing tools, or confirm on the employee's behalf. After they return, call get_chat_identity again; only status confirmed permits document work. Once confirmed, discuss all documents and catalog items in ChatGPT. create_1c_document creates unposted documents with the verified employee author. For missing items explicitly requested by the employee, call request_nomenclature, show the exact proposed cards in chat, then after explicit approval call create_1c_nomenclature with the returned request_id and confirmation_digest. Never post, invent missing fields, or change the author from chat text. Report actual readback results."})
+                    "instructions": "Call get_chat_identity at the start of every chat and after returning from Service2 consent. Identity is bound to this conversation, never infer it from names in messages. For confirmation_required, direct the employee to Open Service2 in the tool's UI; it uses the host-provided return URL. Consent is given once on the Service2 page, not by opening it. Do not duplicate the UI with a Markdown link unless the UI is unavailable or the employee requests it; then show the returned confirmation_url unchanged and explain that a plain link requires a manual return. A component timeout means the UI is unavailable. Use the existing unexpired link for this same chat. Never construct a conversation URL from openai/session. OAuth connects the app initially; chat consent does not reconnect it. Do not reconnect an already connected account for chat confirmation, open the private link with browsing tools, or confirm on the employee's behalf. After they return, call get_chat_identity again; only status confirmed permits document work. Once confirmed, discuss all documents and catalog items in ChatGPT. create_1c_document creates unposted documents with the verified employee author. For missing items explicitly requested by the employee, call request_nomenclature, show the exact proposed cards in chat, then after explicit approval call create_1c_nomenclature with the returned request_id and confirmation_digest. Never post, invent missing fields, or change the author from chat text. Report actual readback results." + CHAT_WORKFLOW_INSTRUCTIONS})
             return reply({"protocolVersion": version, "serverInfo": {"name": "rovik-onec-drafts", "version": "3.0"},
                           "capabilities": {"tools": {}},
                           "instructions": "Create unposted documents with create_1c_document. Report the observed author_empty and author_ref_key; author_not_empty means a document exists but its author is already populated. Never claim that the first staff save or post sets the author: native 1C behavior requires separate verification. Never post documents or automatically create missing items. For explicitly requested catalog items use request_nomenclature, show the returned review_url, then call create_1c_nomenclature with the returned request_id after approval."})
