@@ -392,7 +392,7 @@ class ChatIdentityTests(TestCase):
 
     def test_cards_preview_and_digest_are_bound_to_same_chat(self):
         self.confirm()
-        preview = self.call("request_nomenclature", {"name": "Тест", "unit": "шт", "article": "TEST-2"})
+        preview = self.call("request_nomenclature", {"name": "Тест", "vat_category": "Общая", "unit": "шт", "article": "TEST-2"})
         self.assertFalse(preview["isError"], preview)
         content = preview["structuredContent"]
         self.assertNotIn("review_url", content)
@@ -411,7 +411,7 @@ class ChatIdentityTests(TestCase):
 
     def test_cards_mapping_revoked_after_preview_blocks_creation(self):
         self.confirm()
-        content = self.call("request_nomenclature", {"name": "Тест", "unit": "шт", "article": "TEST-3"})["structuredContent"]
+        content = self.call("request_nomenclature", {"name": "Тест", "vat_category": "Общая", "unit": "шт", "article": "TEST-3"})["structuredContent"]
         self.mapping.status = "excluded"
         self.mapping.save(update_fields=["status"])
         args = {key: content[key] for key in ("request_id", "confirmation_digest")}

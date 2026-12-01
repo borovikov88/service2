@@ -39,26 +39,30 @@ def _text(length):
 KIND_TO_TOOL = {"document": "prepare_document", "nomenclature": "request_nomenclature"}
 TICKET = {"type": "string", "pattern": "^[A-Za-z0-9_-]{43}$"}
 NUMBER = {"type": "string", "pattern": "^[0-9]{1,12}([.,][0-9]{1,6})?$"}
-LINE = _obj({"item": _text(200), "article": _text(100), "quantity": NUMBER, "price": NUMBER, "unit": _text(100)},
+LINE = _obj({"item": _text(200), "article": _text(100), "quantity": NUMBER, "price": NUMBER, "unit": _text(100), "vat_rate": _text(30), "vat_amount": NUMBER},
             ["item", "quantity"])
 CREATE_TOOLS = {"document": "create_1c_document", "nomenclature": "create_1c_nomenclature"}
 DESCRIPTIONS = {
     "document": "Подготовить непроведённый документ по тексту или счёту. Уточнить неоднозначные позиции, единицы, суммы и НДС. Для заказа доступны lines либо точные реквизиты fields и tables из схемы 1С.",
     "nomenclature": "Только по явному поручению создать отсутствующие по артикулу карточки. Передать одну карточку или items из 1–10 карточек для личного подтверждения. Не вызывать автоматически из заказа.",
 }
-CARD_FIELDS = {"name": _text(200), "unit": _text(100), "article": _text(200), "packaging": _text(200), "group": _text(200)}
-CARD = _obj(CARD_FIELDS, ["name", "unit", "article"])
+CARD_FIELDS = {"name": _text(200), "unit": _text(100), "article": _text(200), "packaging": _text(200), "group": _text(200), "item_type": {"type": "string", "enum": ["Запас", "Услуга", "Работа"]},
+               "vat_category": {"type": "string", "enum": ["Общая", "Пониженная", "Нулевая", "БезНДС"]}}
+CARD = _obj(CARD_FIELDS, ["name", "unit", "article", "vat_category"])
 TYPED_FIELDS = {"type": "object", "maxProperties": 80, "additionalProperties": {"type": ["string", "boolean", "integer"]}}
 SCHEMAS = {
     "document": _obj({"ticket": TICKET, "document_type": _text(100), "organization": _text(160),
                       "counterparty": _text(160), "source_number": _text(160), "source_date": _text(160),
                       "lines": {"type": "array", "maxItems": 100, "items": LINE}, "details": _text(500),
+                      "currency": _text(10),
+                      "tax": _obj({"price_includes_vat": {"type": "boolean"}, "default_rate": _text(30),
+                                   "expected_total": NUMBER, "expected_vat": NUMBER}, []),
                       "fields": TYPED_FIELDS, "tables": {"type": "object", "maxProperties": 10,
                       "additionalProperties": {"type": "array", "maxItems": 100, "items": TYPED_FIELDS}}},
                      ["ticket", "document_type"]),
     "nomenclature": {**_obj({"ticket": TICKET, **CARD_FIELDS,
                              "items": {"type": "array", "minItems": 1, "maxItems": 10, "items": CARD}}, ["ticket"]),
-                     "oneOf": [{"required": ["name", "unit", "article"]}, {"required": ["items"]}]},
+                     "oneOf": [{"required": ["name", "unit", "article", "vat_category"]}, {"required": ["items"]}]},
 }
 
 
@@ -86,8 +90,8 @@ def _connected_tools():
                              "idempotentHint": idempotent, "openWorldHint": external}}
             for name, description, schema, idempotent, external in definitions]
     if chat_identity.enabled():
-        tools[0]["description"] = "Создать непроведённый документ с автором, подтверждённым для текущего чата. Уточните состав в чате перед записью. Автор из текста не принимается."
-        tools[1]["description"] = "Подготовить явно запрошенные новые карточки и вернуть точный состав для согласования в ChatGPT. Покажите результат сотруднику. Переход на сайт не нужен."
+        tools[0]["description"] = "Создать непроведённый документ с автором, подтверждённым для текущего чата. Уточните состав в чате перед записью. Для торговых документов обязательны валюта и признак включения НДС в цену. НДС закупки передайте структурированно в tax/lines или tables; НДС продажи определяется по организации на дату и карточке товара. Суммы рассчитываются и сверяются с tax.expected_total/expected_vat. Комментарий не задаёт НДС. Автор из текста не принимается."
+        tools[1]["description"] = "Подготовить явно запрошенные новые карточки. Обязательна vat_category: Общая, Пониженная, Нулевая или БезНДС; это категория товара, не процент продавца. item_type: Запас (по умолчанию), Услуга или Работа. Вернуть точный состав для согласования в ChatGPT. Покажите результат сотруднику. Переход на сайт не нужен."
         tools[2]["description"] = "Создать карточки только после явного согласования в этом чате. Передайте request_id и confirmation_digest неизменными из подготовки."
         tools.insert(0, {"name": "get_chat_identity", "description": "Начните с этого инструмента в каждом новом чате. Возвращает имя подтверждённого сотрудника или переход «Открыть Service2» с возвратом в текущий чат. Сотрудник проверяет имя и нажимает «Разрешить доступ» только в Service2; после возвращения проверьте статус снова. Подтверждение не создаёт документы.",
             "inputSchema": _obj({}, []), "securitySchemes": [{"type": "oauth2", "scopes": [ONEC_DRAFTS.scope]}],

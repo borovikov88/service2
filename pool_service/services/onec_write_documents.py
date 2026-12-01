@@ -1,7 +1,6 @@
 """Compile approved document fields against the publishing employee's live 1C schema."""
 import re
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -9,6 +8,7 @@ from django.utils import timezone
 
 from .onec_write_connection import IDENT, ITEMS, WriteError, guid, text_filter
 from .onec_write_validation import checked_ref, require_profile, validate_links
+from .onec_trade_tax import TRADE, SALES, complete_trade
 
 
 ORDER = "Document_ЗаказПоставщику"
@@ -23,6 +23,8 @@ SYSTEM_FIELDS = {
 
 def type_name(hint):
     name = re.sub(r"\s+", "", hint)
+    name = {"реализация": "РасходнаяНакладная", "приобретение": "ПриходнаяНакладная",
+            "реализациятоваровиуслуг": "РасходнаяНакладная", "приобретениетоваровиуслуг": "ПриходнаяНакладная"}.get(name.casefold(), name)
     if name.startswith("Document_"):
         name = name[len("Document_"):]
     if not IDENT.fullmatch(name):
@@ -67,7 +69,7 @@ def scalar(field, dtype, value, writer):
             return int(value)
     if dtype in {"Edm.Decimal", "Edm.Double", "Edm.Single"} and type(value) in (str, int):
         if re.fullmatch(r"-?[0-9]{1,16}(?:\.[0-9]{1,8})?", str(value)):
-            return str(value) if dtype == "Edm.Decimal" else float(value)
+            return str(value)  # OData accepts numeric strings; retain source decimal precision.
     if dtype.startswith("StandardODATA.Enum_") and isinstance(value, str) and IDENT.fullmatch(value):
         return value
     raise WriteError(f"Значение реквизита «{field}» не соответствует его типу в 1С.")
@@ -142,11 +144,7 @@ def _friendly_order(writer, intent, supplier):
         result = {"LineNumber": number, "Номенклатура_Key": guid(card["Ref_Key"]), "Количество": line["quantity"],
                   "ЕдиницаИзмерения": unit, "ЕдиницаИзмерения_Type": "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"}
         if "price" in line:
-            try:
-                total = (Decimal(line["price"]) * Decimal(line["quantity"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            except InvalidOperation:
-                raise WriteError("Проверьте суммы документа.") from None
-            result.update({"Цена": line["price"], "Сумма": str(total), "Всего": str(total)})
+            result["Цена"] = line["price"]
         writer.reviewed_lines.append({"position": number, "requested": line["item"], "article": line.get("article", ""),
                                       "name": checked_ref(writer, ITEMS, card["Ref_Key"]), "quantity": line["quantity"],
                                       "unit": checked_ref(writer, "Catalog_КлассификаторЕдиницИзмерения", unit)})
@@ -187,16 +185,16 @@ def document_payload(writer, entity, intent, key, submitted_at):
     if intent.get("details"):
         dedicated["Комментарий"] = intent["details"]
     if intent.get("lines"):
-        if entity != ORDER:
+        if entity not in TRADE:
             raise WriteError("Для этого вида документа укажите табличные части по опубликованной схеме.")
-        dedicated["Запасы"] = _friendly_order(writer, intent, dedicated.get("Контрагент_Key") or body.get("Контрагент_Key"))
+        dedicated["Запасы"] = _friendly_order(writer, intent, None if entity in SALES else dedicated.get("Контрагент_Key") or body.get("Контрагент_Key"))
         columns = complex_fields(writer, types.get("Запасы", ""))
         if any(not row.keys() <= columns.keys() for row in dedicated["Запасы"]):
             raise WriteError("Колонки заказа отличаются от ожидаемых. Используйте табличные части по схеме 1С.")
         if any("Цена" in row for row in dedicated["Запасы"]):
             if any("Цена" not in row for row in dedicated["Запасы"]):
                 raise WriteError("Укажите цену каждой позиции заказа. Для бесплатной позиции укажите 0.")
-            dedicated["СуммаДокумента"] = str(sum(Decimal(row["Всего"]) for row in dedicated["Запасы"]))
+
     if body.keys() & dedicated.keys():
         raise WriteError("Один реквизит указан дважды. Оставьте один вариант.")
     body.update(dedicated)
@@ -208,14 +206,6 @@ def document_payload(writer, entity, intent, key, submitted_at):
         raise WriteError("Для проверки повторного счёта укажите его дату вместе с номером.")
     if entity == ORDER and (not body.get("Контрагент_Key") or not body.get("Запасы")):
         raise WriteError("Для заказа укажите поставщика и позиции.")
-    require_profile(entity, body)
-    validate_links(writer, writer.entities[entity].entity_type, types, {name: val for name, val in body.items() if not isinstance(val, list)})
-    for name, rows in body.items():
-        if isinstance(rows, list):
-            declared = types[name]
-            columns = complex_fields(writer, declared)
-            for row in rows:
-                validate_links(writer, declared[len("Collection("):-1], columns, row)
     if "Date" not in body:
         try:
             accounting_zone = ZoneInfo(settings.ONEC_FINANCE_TIME_ZONE)
@@ -223,6 +213,24 @@ def document_payload(writer, entity, intent, key, submitted_at):
             raise WriteError("Проверьте настройку часового пояса учёта 1С.") from None
         local_time = timezone.localtime(submitted_at, accounting_zone)
         body["Date"] = local_time.replace(microsecond=0, tzinfo=None).isoformat()
+    complete_trade(writer, entity, body, intent)
+    require_profile(entity, body)
+    for name, value in list(body.items()):
+        if not isinstance(value, list):
+            body[name] = scalar(name, types.get(name, ""), str(value) if type(value) is float else value, writer)
+        else:
+            columns = complex_fields(writer, types[name])
+            for row in value:
+                for column, cell in list(row.items()):
+                    if column != "LineNumber":
+                        row[column] = scalar(column, columns.get(column, ""), str(cell) if type(cell) is float else cell, writer)
+    validate_links(writer, writer.entities[entity].entity_type, types, {name: val for name, val in body.items() if not isinstance(val, list)})
+    for name, rows in body.items():
+        if isinstance(rows, list):
+            declared = types[name]
+            columns = complex_fields(writer, declared)
+            for row in rows:
+                validate_links(writer, declared[len("Collection("):-1], columns, row)
     body.update({"Ref_Key": key, "Posted": False})
     writer.schema(entity, body)
     return body

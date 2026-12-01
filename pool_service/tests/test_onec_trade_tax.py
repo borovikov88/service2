@@ -1,0 +1,285 @@
+"""Financial boundary tests with synthetic metadata; never writes live 1C."""
+from copy import deepcopy
+from datetime import datetime, timezone
+from decimal import Decimal
+from unittest.mock import patch
+from uuid import uuid4
+from xml.etree import ElementTree as ET
+
+from django.test import SimpleTestCase, override_settings
+
+from pool_service.services.onec_draft_intent import document_intent, nomenclature_intent, InvalidIntent
+from pool_service.services.onec_write_connection import FreshWriter, WriteError
+from pool_service.services.onec_write_documents import document_payload, entity_for
+from pool_service.services.onec_write_requests import _item_payload, _same_value
+from pool_service.services.onec_trade_tax import TRADE, SALES, POLICY, require_complete_snapshot, seller_policy
+from pool_service.tests.test_onec_writes import (
+    FreshEndpoint, xml_schema, SCHEMA, ORDER, ITEMS, UNITS, VAT_RATES, CAT, G, S, B, D, N, ORG, SUPPLIER, CURRENCY, BASE,
+)
+from pool_service.finance_imports.odata_profit import ODataConfig
+
+
+@override_settings(ONEC_FINANCE_TIME_ZONE="Asia/Barnaul")
+class TradeTaxTests(SimpleTestCase):
+    def setUp(self):
+        additions = {POLICY: {"Period": D, "Организация_Key": G, "ПрименяетсяОсвобождениеОтУплатыНДС": B, "СтавкаНалогообложенияПриУСН": S},
+                     "Catalog_ДоговорыКонтрагентов": {**CAT, "Owner": S, "Owner_Type": S, "Организация_Key": G, "ВалютаРасчетов_Key": G, "Недействителен": B},
+                     "Catalog_СтруктурныеЕдиницы": CAT}
+        for entity in TRADE:
+            additions[entity] = {**SCHEMA[ORDER], "СтруктурнаяЕдиница_Key": G, "ПоложениеСклада": S, "Договор_Key": G,
+                                 "Расходы": SCHEMA[ORDER]["Запасы"]}
+        self.enterContext(patch.dict(SCHEMA, additions))
+        self.fresh = FreshEndpoint()
+        self.item = self.fresh.seed(ITEMS, Артикул="SYNTH-01", Code="01", IsFolder=False)
+        self.stock = self.fresh.seed("Catalog_СтруктурныеЕдиницы", Description="Тестовый склад")
+        self.rates = {}
+        for rate in (0, 5, 7, 10, 20, 22):
+            self.rates[rate] = self.fresh.seed(VAT_RATES, Description=str(rate)+"%", Ставка=str(rate), Расчетная=False,
+                НеОблагается=False, ВидСтавкиНДС="Общая" if rate in (20, 22) else "Пониженная")
+        self.config = ODataConfig(base_url=BASE, username="test", password="test", timeout_seconds=5, organization_guids=[self.fresh.organ])
+        self.enterContext(patch("pool_service.services.onec_write_connection.build_opener", return_value=self.fresh))
+        self.writer = FreshWriter(self.config)
+        self.policy = {"Period": "2026-01-01T00:00:00", "Организация_Key": self.fresh.organ,
+                       "ПрименяетсяОсвобождениеОтУплатыНДС": False, "СтавкаНалогообложенияПриУСН": "ПониженнаяУСН"}
+        self.enterContext(patch.object(self.writer, "latest", return_value=self.policy))
+        self.args = {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик", "currency": "RUB",
+                     "tax": {"price_includes_vat": True, "default_rate": "22"},
+                     "lines": [{"item": "Тест", "article": "SYNTH-01", "quantity": "2", "price": "61"}]}
+
+    def compile(self, args=None):
+        intent = document_intent(args or self.args)
+        return document_payload(self.writer, entity_for(self.writer, intent["document_type"]), intent, str(uuid4()), datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+    def test_four_documents_two_price_modes_and_different_seller_tax(self):
+        for entity in sorted(TRADE):
+            for inclusive in (True, False):
+                args = deepcopy(self.args)
+                args["document_type"] = entity
+                args["tax"] = {"price_includes_vat": inclusive}
+                if entity not in SALES:
+                    args["tax"]["default_rate"] = "22"
+                args["fields"] = {"СтруктурнаяЕдиница_Key": self.stock}
+                with self.subTest(entity=entity, inclusive=inclusive):
+                    body = self.compile(args)
+                    rate = 5 if entity in SALES else 22
+                    row = body["Запасы"][0]
+                    self.assertEqual(row["СтавкаНДС_Key"], self.rates[rate])
+                    vat = (Decimal(122) * rate / (100+rate if inclusive else 100)).quantize(Decimal("0.01"))
+                    self.assertEqual(Decimal(row["СуммаНДС"]), vat)
+                    self.assertEqual(Decimal(body["СуммаДокумента"]), 122 if inclusive else 122+vat)
+                    self.assertFalse(body["Posted"])
+                    self.assertFalse(self.fresh.posts)
+
+    def test_typed_tables_use_same_calculation_and_require_price_mode(self):
+        args = deepcopy(self.args)
+        args.pop("lines")
+        args["tables"] = {"Запасы": [{"Номенклатура_Key": self.item, "Количество": "2", "Цена": "61", "СтавкаНДС_Key": self.rates[22]}]}
+        self.assertEqual(self.compile(args)["Запасы"][0]["СуммаНДС"], "22.00")
+        args.pop("tax")
+        with self.assertRaisesRegex(WriteError, "включён"):
+            self.compile(args)
+        args["fields"] = {"СуммаВключаетНДС": False}
+        self.assertEqual(self.compile(args)["Запасы"][0]["СуммаНДС"], "26.84")
+
+    def test_comment_does_not_supply_vat_or_price_mode(self):
+        for missing in ("default_rate", "price_includes_vat"):
+            args = deepcopy(self.args)
+            args["tax"].pop(missing)
+            args["details"] = "Цена включает НДС 22%, налог 22 руб."
+            with self.subTest(missing=missing), self.assertRaises(WriteError):
+                self.compile(args)
+        self.assertFalse(self.fresh.posts)
+
+    def test_mixed_rates_zero_and_exemption_are_distinct(self):
+        self.args["lines"] = [{"item": "Тест", "article": "SYNTH-01", "quantity": "1", "price": "100", "vat_rate": rate}
+                              for rate in ("22", "10", "0", "Без НДС")]
+        rows = self.compile()["Запасы"]
+        self.assertEqual([row["СуммаНДС"] for row in rows], ["18.03", "9.09", "0.00", "0.00"])
+        self.assertNotEqual(rows[2]["СтавкаНДС_Key"], rows[3]["СтавкаНДС_Key"])
+
+    def test_supplier_rounding_preserved_and_totals_checked(self):
+        self.args["lines"][0]["vat_amount"] = "21.99"
+        self.args["tax"].update(expected_total="122", expected_vat="21.99")
+        self.assertEqual(self.compile()["Запасы"][0]["СуммаНДС"], "21.99")
+        self.args["tax"]["expected_vat"] = "22"
+        with self.assertRaisesRegex(WriteError, "Итоги"):
+            self.compile()
+        self.args["lines"][0]["vat_amount"] = "0"
+        with self.assertRaisesRegex(WriteError, "СуммаНДС"):
+            self.compile()
+
+    def test_sales_rejects_supplier_rate_and_uses_effective_org_policy(self):
+        self.args["document_type"] = "Document_ЗаказПокупателя"
+        with self.assertRaisesRegex(WriteError, "противоречит"):
+            self.compile()
+        self.args["tax"].pop("default_rate")
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.rates[5])
+        self.writer.latest.assert_called_with(POLICY, ["Period", "Организация_Key", "ПрименяетсяОсвобождениеОтУплатыНДС", "СтавкаНалогообложенияПриУСН"],
+            "Организация_Key eq guid'"+self.fresh.organ+"'", "2026-12-01T07:00:00")
+        self.policy["СтавкаНалогообложенияПриУСН"] = "ОбщаяУСН"
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.rates[7])
+        self.policy["ПрименяетсяОсвобождениеОтУплатыНДС"] = True
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.fresh.no_vat)
+
+    def test_sales_uses_document_date_and_product_reduced_category(self):
+        self.args["document_type"] = "Document_ЗаказПокупателя"
+        self.args["tax"].pop("default_rate")
+        self.policy["СтавкаНалогообложенияПриУСН"] = "Общая"
+        self.args["source_date"] = "2026-01-01"
+        self.args["fields"] = {"Date": "2025-12-31T12:00:00"}
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.rates[20])
+        self.args["fields"]["Date"] = "2026-01-01T00:00:00"
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.rates[22])
+        self.fresh.objects[ITEMS][0]["ВидСтавкиНДС"] = "Пониженная"
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.rates[10])
+
+    def test_missing_policy_or_unknown_product_category_blocks_sale(self):
+        self.args["document_type"] = "Document_ЗаказПокупателя"
+        self.args["tax"].pop("default_rate")
+        self.writer.latest.return_value = None
+        with self.assertRaisesRegex(WriteError, "Нет настроек"):
+            self.compile()
+        self.writer.latest.return_value = self.policy
+        self.fresh.objects[ITEMS][0]["ВидСтавкиНДС"] = ""
+        with self.assertRaisesRegex(WriteError, "вид ставки"):
+            self.compile()
+
+    def test_currency_contract_and_stock_required(self):
+        args = deepcopy(self.args)
+        args.pop("currency")
+        with self.assertRaisesRegex(WriteError, "валюту"):
+            self.compile(args)
+        args = deepcopy(self.args)
+        args["document_type"] = "Document_ПриходнаяНакладная"
+        with self.assertRaisesRegex(WriteError, "склад"):
+            self.compile(args)
+        self.fresh.objects[SUPPLIER][0]["ВестиРасчетыПоДоговорам"] = True
+        with self.assertRaisesRegex(WriteError, "договор"):
+            self.compile()
+
+    def test_bad_numeric_totals_discount_and_rate_never_pass(self):
+        for field, value in (("Цена", "-1"), ("Количество", "0"), ("СуммаНДС", "0"), ("Всего", "123"), ("Сумма", "0")):
+            args = deepcopy(self.args)
+            args.pop("lines")
+            args["tables"] = {"Запасы": [{"Номенклатура_Key": self.item, "Количество": "2", "Цена": "61", field: value}]}
+            with self.subTest(field=field), self.assertRaises(WriteError):
+                self.compile(args)
+        self.args["lines"][0]["vat_rate"] = "unknown"
+        with self.assertRaises(WriteError):
+            self.compile()
+
+    def test_catalog_tax_category_is_explicit_and_not_seller_percent(self):
+        item = {"name": "Тест", "unit": "шт", "article": "NEW", "vat_category": "Общая", "item_type": "Услуга"}
+        body = _item_payload(self.writer, nomenclature_intent(item), str(uuid4()))
+        self.assertEqual((body["ВидСтавкиНДС"], body["ТипНоменклатуры"]), ("Общая", "Услуга"))
+        self.assertNotIn("СтавкаНДС_Key", body)
+        item.pop("vat_category")
+        with self.assertRaisesRegex(WriteError, "вид НДС"):
+            _item_payload(self.writer, nomenclature_intent(item), str(uuid4()))
+
+    def test_financial_readback_detects_missing_or_changed_tax(self):
+        body = self.compile()
+        actual = deepcopy(body["Запасы"])
+        declared = SCHEMA[ORDER]["Запасы"]
+        self.assertTrue(_same_value(self.writer, declared, actual, body["Запасы"]))
+        actual[0]["СуммаНДС"] = "0"
+        self.assertFalse(_same_value(self.writer, declared, actual, body["Запасы"]))
+        require_complete_snapshot(ORDER, body)
+        body["Запасы"][0].pop("СуммаНДС")
+        with self.assertRaises(WriteError):
+            require_complete_snapshot(ORDER, body)
+
+    def test_latest_register_uses_bounded_ordered_date_scope(self):
+        import json
+        fresh = FreshWriter(self.config)
+        rows = [self.policy, {**self.policy, "Period": "2025-01-01T00:00:00"}]
+        with patch.object(fresh, "_call", return_value=(json.dumps({"value": rows}).encode(), None)) as call:
+            self.assertEqual(seller_policy(fresh, self.fresh.organ, "2026-12-01T12:00:00"), "ПониженнаяУСН")
+            self.assertEqual(call.call_args.kwargs["query"]["$orderby"], "Period desc")
+            self.assertEqual(call.call_args.kwargs["query"]["$top"], "2")
+            rows[1]["Period"] = rows[0]["Period"]
+            call.return_value = (json.dumps({"value": rows}).encode(), None)
+            with self.assertRaises(WriteError):
+                seller_policy(fresh, self.fresh.organ, "2026-12-01T12:00:00")
+
+    def test_typed_double_preserves_source_precision_before_multiplication(self):
+        # Double metadata must not round an 8-place source price through Python float.
+        from pool_service.services.onec_write_documents import scalar
+        value = "123456789.12345678"
+        self.assertEqual(scalar("Цена", "Edm.Double", value, self.writer), value)
+        args = deepcopy(self.args)
+        args.pop("lines")
+        args["tables"] = {"Запасы": [{"Номенклатура_Key": self.item, "Количество": "0.01", "Цена": value}]}
+        self.assertEqual(self.compile(args)["СуммаДокумента"], "1234567.89")
+
+    def test_contract_ownership_currency_and_inactive_state(self):
+        key = self.fresh.seed("Catalog_ДоговорыКонтрагентов", Owner=self.fresh.supplier,
+            Owner_Type="StandardODATA.Catalog_Контрагенты", Организация_Key=self.fresh.organ,
+            ВалютаРасчетов_Key=self.fresh.currency, Недействителен=False)
+        self.args["fields"] = {"Договор_Key": key}
+        self.assertEqual(self.compile()["Договор_Key"], key)
+        contract = self.fresh.objects["Catalog_ДоговорыКонтрагентов"][0]
+        for field in ("Owner", "Организация_Key", "ВалютаРасчетов_Key"):
+            old = contract[field]
+            contract[field] = str(uuid4())
+            with self.subTest(field=field), self.assertRaises(WriteError):
+                self.compile()
+            contract[field] = old
+        contract["Недействителен"] = True
+        with self.assertRaises(WriteError):
+            self.compile()
+
+    def test_foreign_currency_requires_explicit_positive_rate_and_multiplicity(self):
+        self.fresh.seed(CURRENCY, Code="840", Description="USD")
+        self.args["currency"] = "840"
+        with self.assertRaises(WriteError):
+            self.compile()
+        self.args["fields"] = {"Курс": "95.1234", "Кратность": 1}
+        self.assertEqual(self.compile()["Курс"], "95.1234")
+
+    def test_invalid_deleted_ambiguous_and_advance_rates_are_rejected(self):
+        original = self.fresh.objects[VAT_RATES][-1]
+        original["DeletionMark"] = True
+        with self.assertRaises(WriteError):
+            self.compile()
+        original["DeletionMark"] = False
+        self.fresh.objects[VAT_RATES].append({**original, "Ref_Key": str(uuid4())})
+        with self.assertRaises(WriteError):
+            self.compile()
+        self.fresh.objects[VAT_RATES].pop()
+        original["Расчетная"] = True
+        args = deepcopy(self.args)
+        args.pop("lines")
+        args["tables"] = {"Запасы": [{"Номенклатура_Key": self.item, "Количество": "1", "Цена": "122", "СтавкаНДС_Key": original["Ref_Key"]}]}
+        with self.assertRaisesRegex(WriteError, "прямая ставка"):
+            self.compile(args)
+
+    def test_discount_and_auxiliary_financial_tables_are_not_silently_ignored(self):
+        args = deepcopy(self.args)
+        args["tables"] = {"Расходы": [{"Номенклатура_Key": self.item, "Количество": "1", "Цена": "1"}]}
+        with self.assertRaisesRegex(WriteError, "отдельного расчёта"):
+            self.compile(args)
+
+    def test_latest_future_or_other_organization_policy_is_rejected(self):
+        self.policy["Организация_Key"] = str(uuid4())
+        with self.assertRaisesRegex(WriteError, "другой организации"):
+            seller_policy(self.writer, self.fresh.organ, "2026-01-01T00:00:00")
+        import json
+        fresh = FreshWriter(self.config)
+        self.policy["Period"] = "2027-01-01T00:00:00"
+        with patch.object(fresh, "_call", return_value=(json.dumps({"value": [self.policy]}).encode(), None)):
+            with self.assertRaises(WriteError):
+                fresh.latest(POLICY, list(self.policy), "", "2026-01-01T00:00:00")
+
+    def test_compilation_reuses_rate_lookup_but_not_across_documents(self):
+        self.args["lines"] *= 10
+        with patch.object(self.writer, "active", wraps=self.writer.active) as active:
+            self.compile()
+            self.assertEqual(len([c for c in active.call_args_list if c.args[0] == VAT_RATES]), 1)
+            self.compile()
+            self.assertEqual(len([c for c in active.call_args_list if c.args[0] == VAT_RATES]), 2)
+
+    def test_large_amount_fails_as_validation_error(self):
+        from pool_service.services.onec_trade_tax import money
+        with self.assertRaises(WriteError):
+            money(Decimal("1e30"))
