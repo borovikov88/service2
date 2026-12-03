@@ -28,6 +28,8 @@ from . import estimate_electrical as electrical
 
 from pool_service.services.permissions import organization_accesses_for_user
 
+COMMERCIAL_ROLES = frozenset({"owner", "admin", "manager"})
+CALCULATOR_ROLES = COMMERCIAL_ROLES | {"installer"}
 VARIANTS = {"economy": ("Эконом", "Aquaviva"), "standard": ("Стандарт", "Hayward"), "premium": ("Премиум", "IML")}
 BLOCKS = {"construction": "Строительство чаши", "construction_materials": "Материалы для строительства чаши", "embedded": "Закладные элементы", "equipment": "Оборудование", "finish": "Отделка", "options": "Дополнительные работы"}
 KINDS = {*lighting.ROLES, "uv", "thermostat", "filter_media", "filter_gravel", "filter_valve", "liner", "liner_corner", "plaster_component", "other", "work", "pump", "filter", "heater", "circulation_pump", "solenoid_valve", "treatment", "control_panel", "geotextile", *embedded.ROLES, *level_control.ROLES}
@@ -136,11 +138,11 @@ class EstimateInputError(ValueError):
     pass
 
 
-def allowed_organizations(user):
+def allowed_organizations(user, *, roles=CALCULATOR_ROLES):
     if not user or not user.is_authenticated or not user.is_active:
         return []
     # Explicit organization membership even for a superuser: no implicit tenant switch.
-    return [a.organization for a in organization_accesses_for_user(user) if a.role in {"owner", "admin", "manager"}]
+    return [a.organization for a in organization_accesses_for_user(user) if a.role in roles]
 
 
 def number(value, label, *, minimum="0", maximum="1000000000", optional=False, places=3):

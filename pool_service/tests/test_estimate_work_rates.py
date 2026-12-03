@@ -117,6 +117,22 @@ class WorkRateMemoryTests(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(PoolEstimateWorkRate.objects.filter(organization=self.other).count(), 0)
 
+    def test_installer_price_applies_only_to_the_current_estimate(self):
+        installer = User.objects.create_user('rate-installer')
+        OrganizationAccess.objects.create(organization=self.org, user=installer, role='installer')
+        OrganizationAccess.objects.create(organization=self.other, user=installer, role='manager')
+        self.client.force_login(installer)
+
+        response = self.post(action='work_price', **self.data('3500', all=True))
+        self.assertEqual(response.status_code, 200)
+        result = response.json()
+        for variant in result['snapshot']['variants']:
+            rows = block(result['snapshot'], 'finish', variant)['rows']
+            finish = next(row for row in rows if row['id'] == 'finish_work')
+            self.assertEqual(finish['price'], '3500.00')
+        self.assertEqual(result['remembered'], 0)
+        self.assertFalse(PoolEstimateWorkRate.objects.exists())
+
     def test_units_and_finishes_are_not_cross_applied(self):
         result = confirm_price({**self.data('3000', all=True), 'row': 'work_finish_transport'}, self.org, self.user)
         self.assertEqual(result['remembered'], 1)  # Others use package, not trip.
