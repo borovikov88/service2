@@ -13,7 +13,7 @@ from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
 from pool_service.services.estimate_embedded import change_profile
-from pool_service.services.estimate_work_rates import apply_defaults, confirm_price
+from pool_service.services.estimate_work_rates import apply_defaults, can_update_work_rates, confirm_price
 from pool_service.estimate_models import PoolEstimate, PoolEstimateVersion
 from pool_service.services.pool_estimates import (
     EstimateInputError, allowed_organizations, evaluate, generate, geometry, normalize_inputs, price_summary, recalculate, string, VARIANTS,
@@ -55,6 +55,7 @@ def estimate_page(request):
     request.session["estimate_organization"] = str(organization.pk)
     return render(request, "pool_service/estimates/calculator.html", {
         "active_tab": "estimates", "estimate_organization": organization,
+        "can_update_work_rates": can_update_work_rates(request.user, organization),
         "estimate_document_defaults": documents.defaults(organization),
         "estimate_document_can_manage": documents.can_manage_defaults(request.user,organization),
     })

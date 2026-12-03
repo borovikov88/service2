@@ -358,10 +358,36 @@ class PoolEstimateViewsTests(TestCase):
         self.assertEqual(self.post(action="save", organization=self.other_org.pk, id=first["id"], expected_revision=1, snapshot=self.snapshot).status_code, 404)
         self.assertEqual(self.client.get(reverse("pool_estimate_print", args=[first["id"], 1])).status_code, 404)
 
-    def test_installer_denied_page_and_save(self):
+    def test_installer_can_open_calculate_and_save(self):
+        from unittest.mock import patch
+        from pool_service.services.estimate_catalog import CatalogUnavailable
+
         self.client.force_login(self.worker)
-        self.assertEqual(self.client.get(reverse("pool_estimate_page")).status_code, 403)
-        self.assertEqual(self.save().status_code, 403)
+        page_url = reverse("pool_estimate_page")
+        page = self.client.get(page_url)
+        self.assertContains(page, f'href="{page_url}"')
+        self.assertContains(page, "Сметы бассейнов")
+        self.assertContains(page, "Расчёт бассейна")
+        with patch("pool_service.estimate_views.get_catalog", side_effect=CatalogUnavailable("Offline test")):
+            calculated = self.post(action="generate", inputs=INPUTS)
+        self.assertEqual(calculated.status_code, 200)
+        saved = self.save(snapshot=calculated.json()["snapshot"])
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(saved.json()["created_by"]["id"], self.worker.pk)
+        loaded = self.client.get(self.url, {"organization": self.org.pk, "id": saved.json()["id"]})
+        self.assertEqual(loaded.status_code, 200)
+        self.assertEqual(loaded.json()["snapshot"], saved.json()["snapshot"])
+        self.assertEqual(self.post(action="document_defaults", values={}).status_code, 403)
+
+    def test_installer_access_is_limited_to_their_organization(self):
+        self.client.force_login(self.outsider)
+        foreign = self.save(organization=self.other_org.pk).json()
+        OrganizationAccess.objects.create(organization=self.other_org, user=self.worker, role="service")
+        self.client.force_login(self.worker)
+        self.assertEqual(self.client.get(reverse("pool_estimate_page"), {"organization": self.other_org.pk}).status_code, 403)
+        self.assertEqual(self.save(organization=self.other_org.pk).status_code, 403)
+        self.assertEqual(self.client.get(self.url, {"organization": self.org.pk, "id": foreign["id"]}).status_code, 404)
+        self.assertEqual(self.client.get(reverse("pool_estimate_print", args=[foreign["id"], 1])).status_code, 404)
 
     def test_csrf_and_login_required(self):
         client = Client(enforce_csrf_checks=True)

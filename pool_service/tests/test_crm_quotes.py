@@ -49,6 +49,11 @@ class QuoteFixture(CommandFixture):
 
 
 class QuoteTests(QuoteFixture,TestCase):
+    def test_installer_calculator_access_does_not_grant_crm_quote_access(self):
+        self.membership.role = 'installer'
+        self.membership.save(update_fields=['role'])
+        self.assertEqual(self.http.get(self.url).status_code, 403)
+
     def test_accepted_variant_is_frozen_and_no_tasks_execution_or_money_events(self):
         before_tasks=ServiceTask.objects.count();stage=self.deal.stage_id
         result=self.prepare();self.accept(result['quote_id'])
