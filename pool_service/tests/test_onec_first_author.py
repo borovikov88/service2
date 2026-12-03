@@ -77,6 +77,8 @@ class FirstAuthorTests(TestCase):
     def call(self, name, args, token=None):
         return self.rpc("tools/call", {"name": name, "arguments": args}, token).json()["result"]
 
+    @override_settings(SITE_URL="https://retired.example", ADVISOR_FINANCE_MCP_AUTH_ISSUER=SITE,
+                       ONEC_DRAFTS_RESOURCE_URL="")
     def test_staff_oauth_code_exchange_write_audience_and_current_role(self):
         self.client.force_login(self.actor)
         verifier = "q"*48

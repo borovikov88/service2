@@ -174,6 +174,39 @@ class ChatIdentityTests(TestCase):
         self.assertFalse(OneCChatIdentity.objects.exists())
         self.assertFalse(self.fresh.posts)
 
+    @override_settings(SITE_URL="https://retired.example", ONEC_DRAFTS_RESOURCE_URL="")
+    def test_drafts_discovery_and_challenge_use_current_login_host(self):
+        metadata = self.client.get(reverse("onec_drafts_resource_metadata")).json()
+        self.assertEqual(metadata["resource"], SITE + "/mcp/1c-drafts")
+        self.assertEqual(metadata["authorization_servers"], [SITE])
+        response = self.client.post(reverse("onec_drafts_mcp"), data=json.dumps({"jsonrpc": "2.0", "id": 1,
+            "method": "tools/call", "params": {"name": "get_chat_identity", "arguments": {}}}),
+            content_type="application/json", HTTP_ACCEPT="application/json")
+        self.assertEqual(response.status_code, 401)
+        challenge = parse_keqv_list(parse_http_list(response["WWW-Authenticate"][7:]))
+        self.assertEqual(challenge["resource_metadata"], SITE + "/.well-known/oauth-protected-resource/mcp/1c-drafts")
+        self.assertNotIn("retired.example", json.dumps(response.json()))
+        self.confirm()
+        self.assertEqual(self.call()["structuredContent"]["status"], "confirmed")
+        self.assertFalse(self.fresh.posts)
+
+    @override_settings(SITE_URL="https://retired.example", ONEC_DRAFTS_RESOURCE_URL="")
+    def test_retired_resource_tokens_are_not_rebound_to_new_host(self):
+        token = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
+        token.audience = "https://retired.example/mcp/1c-drafts"
+        token.save(update_fields=["audience"])
+        token.grant.resource = token.audience
+        token.grant.save(update_fields=["resource"])
+        response = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.doc,
+            "_meta": {"openai/session": "chat-a", "openai/subject": "person-a"}})
+        self.assertEqual(response.status_code, 401)
+        challenge = parse_keqv_list(parse_http_list(response["WWW-Authenticate"][7:]))
+        self.assertEqual(challenge["resource_metadata"], SITE + "/.well-known/oauth-protected-resource/mcp/1c-drafts")
+        token.refresh_from_db()
+        self.assertEqual(token.audience, "https://retired.example/mcp/1c-drafts")
+        self.assertFalse(OneCDraftRequest.objects.exists())
+        self.assertFalse(self.fresh.posts)
+
     def test_confirmation_get_and_csrf_protected_post_never_create_documents(self):
         path = self.start(name="create_1c_document", args=self.doc)
         self.client.force_login(self.actor)
@@ -218,7 +251,7 @@ class ChatIdentityTests(TestCase):
         self.assertFalse(OneCDraftRequest.objects.exists())
         self.assertFalse(self.fresh.posts)
 
-    @override_settings(SITE_URL="https://rovik.example")
+    @override_settings(SITE_URL="https://rovik.example", ONEC_DRAFTS_RESOURCE_URL="https://rovik.example/mcp/1c-drafts")
     def test_confirmation_link_uses_login_host_with_separate_mcp_resource(self):
         resource = "https://rovik.example/mcp/1c-drafts"
         access_token = FinanceMcpAccessToken.objects.get(token_hash=hashlib.sha256(self.bearer.encode()).hexdigest())
@@ -468,7 +501,7 @@ class ChatIdentityTests(TestCase):
             "code_challenge": "A" * 43, "scope": "service2.onec.drafts offline_access"}
         authorize = reverse("finance_mcp_authorize") + "?" + urlencode(params)
         token_count = FinanceMcpAccessToken.objects.count()
-        with override_settings(SITE_URL="https://rovik.example"):
+        with override_settings(SITE_URL="https://rovik.example", ONEC_DRAFTS_RESOURCE_URL=params["resource"]):
             login = self.client.get(authorize)
             self.assertEqual(login.status_code, 302)
             self.assertTrue(login.url.startswith(reverse("login") + "?next="))

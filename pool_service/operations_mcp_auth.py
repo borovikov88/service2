@@ -170,8 +170,9 @@ def operations_mcp_origin_is_allowed(origin):
 def resource_url(policy=OPERATIONS):
     configured = getattr(settings, policy.url_setting, "")
     if not configured:
-        site_url = getattr(settings, "SITE_URL", "")
-        configured = f"{site_url.rstrip('/')}/{policy.path}" if site_url else ""
+        # Drafts use the current shared login host, even if SITE_URL is a retired alias.
+        origin = issuer_url() if policy == ONEC_DRAFTS else getattr(settings, "SITE_URL", "")
+        configured = f"{origin.rstrip('/')}/{policy.path}" if origin else ""
     return _https_url(configured, field=policy.url_setting)
 
 
@@ -186,6 +187,10 @@ def issuer_url():
 
 
 def protected_resource_metadata_url(policy=OPERATIONS):
+    if policy == ONEC_DRAFTS:
+        resource = urlsplit(resource_url(policy))
+        root = urlunsplit((resource.scheme, resource.netloc, "", "", ""))
+        return f"{root}/.well-known/oauth-protected-resource/{policy.path}"
     site_url = getattr(settings, "SITE_URL", "")
     if not site_url:
         raise OperationsMcpConfigurationError("SITE_URL must be configured.")
