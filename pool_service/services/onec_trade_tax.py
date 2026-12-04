@@ -2,7 +2,8 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from .onec_write_connection import ITEMS, UNITS, WriteError, guid, reference_filter, text_filter
+from .onec_write_connection import ITEMS, UNITS, WriteError, guid, reference_filter
+from .onec_trade_currency import resolve_currency
 
 PURCHASES = {"Document_ЗаказПоставщику", "Document_ПриходнаяНакладная"}
 SALES = {"Document_ЗаказПокупателя", "Document_РасходнаяНакладная"}
@@ -119,29 +120,6 @@ def _set_checked(body, field, value):
 
 
 def _trade_header(writer, entity, body, intent):
-    if intent.get("currency"):
-        if "ВалютаДокумента_Key" in body:
-            raise WriteError("Валюта указана дважды.")
-        hint = intent["currency"]
-        if hint.upper() == "RUB":
-            hint = "643"
-        currency = writer.active("Catalog_Валюты", ["Code"], text_filter("Code", hint))
-        if not currency:
-            raise WriteError("Валюта не найдена по коду ISO в 1С.")
-        body["ВалютаДокумента_Key"] = guid(currency["Ref_Key"])
-    if not body.get("ВалютаДокумента_Key"):
-        raise WriteError("Укажите валюту документа: currency (RUB/цифровой код ISO) либо ВалютаДокумента_Key.")
-    currency = writer.active("Catalog_Валюты", ["Code"], reference_filter("Ref_Key", body["ВалютаДокумента_Key"]))
-    if not currency:
-        raise WriteError("Валюта документа недоступна.")
-    if str(currency["Code"]).strip() == "643":
-        for field in ("Курс", "Кратность"):
-            if field in body and number(body[field], field) != 1:
-                raise WriteError("Для рублёвого документа курс и кратность должны быть равны 1.")
-            body[field] = 1
-    else:
-        for field in ("Курс", "Кратность"):
-            number(body.get(field), field, positive=True)
     _set_checked(body, "ВидОперации", OPERATIONS[entity])
     # Purchase cost treatment is separate from supplier VAT and from price-includes-VAT.
     org = writer.active(ORG, ["НДСВключатьВСтоимость"], reference_filter("Ref_Key", body["Организация_Key"]))
@@ -154,12 +132,20 @@ def _trade_header(writer, entity, body, intent):
         raise WriteError("Не удалось проверить расчёты по договорам контрагента.")
     if party["ВестиРасчетыПоДоговорам"] and not body.get("Договор_Key"):
         raise WriteError("Для этого контрагента укажите договор.")
+    contract = None
     if body.get("Договор_Key"):
         contract = writer.active("Catalog_ДоговорыКонтрагентов", ["Owner", "Owner_Type", "Организация_Key", "ВалютаРасчетов_Key", "Недействителен"], reference_filter("Ref_Key", body["Договор_Key"]))
         if not contract or contract["Недействителен"] is not False or contract["Owner_Type"] != "StandardODATA.Catalog_Контрагенты" or guid(contract["Owner"]) != guid(body["Контрагент_Key"]) or guid(contract["Организация_Key"]) != guid(body["Организация_Key"]):
             raise WriteError("Договор не относится к выбранной организации и контрагенту либо недействителен.")
-        if guid(contract["ВалютаРасчетов_Key"]) != guid(body["ВалютаДокумента_Key"]):
-            raise WriteError("Валюта договора отличается от валюты документа. Требуется отдельная сверка условий расчётов.")
+    currency = resolve_currency(writer, body, intent, contract)
+    if str(currency["Code"]).strip() == "643":
+        for field in ("Курс", "Кратность"):
+            if field in body and number(body[field], field) != 1:
+                raise WriteError("Для рублёвого документа курс и кратность должны быть равны 1.")
+            body[field] = 1
+    else:
+        for field in ("Курс", "Кратность"):
+            number(body.get(field), field, positive=True)
 
 
 def complete_trade(writer, entity, body, intent):
