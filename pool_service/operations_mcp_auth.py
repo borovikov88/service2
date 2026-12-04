@@ -85,6 +85,7 @@ ONEC_DRAFTS = ResourcePolicy(
     "mcp/1c-drafts", "service2.onec.drafts", "ONEC_DRAFTS_RESOURCE_URL",
     "ONEC_ODATA_TARGET_ORGANIZATION_ID", "ONEC_MCP_DIRECT_DRAFTS_ENABLED", _drafts_access,
 )
+ONEC_DRAFTS_CONNECTION_SCOPES = (ONEC_DRAFTS.scope, OFFLINE_ACCESS_SCOPE)
 
 
 def _https_url(value, *, field):
@@ -169,8 +170,9 @@ def operations_mcp_origin_is_allowed(origin):
 def resource_url(policy=OPERATIONS):
     configured = getattr(settings, policy.url_setting, "")
     if not configured:
-        site_url = getattr(settings, "SITE_URL", "")
-        configured = f"{site_url.rstrip('/')}/{policy.path}" if site_url else ""
+        # Drafts use the current shared login host, even if SITE_URL is a retired alias.
+        origin = issuer_url() if policy == ONEC_DRAFTS else getattr(settings, "SITE_URL", "")
+        configured = f"{origin.rstrip('/')}/{policy.path}" if origin else ""
     return _https_url(configured, field=policy.url_setting)
 
 
@@ -185,6 +187,10 @@ def issuer_url():
 
 
 def protected_resource_metadata_url(policy=OPERATIONS):
+    if policy == ONEC_DRAFTS:
+        resource = urlsplit(resource_url(policy))
+        root = urlunsplit((resource.scheme, resource.netloc, "", "", ""))
+        return f"{root}/.well-known/oauth-protected-resource/{policy.path}"
     site_url = getattr(settings, "SITE_URL", "")
     if not site_url:
         raise OperationsMcpConfigurationError("SITE_URL must be configured.")
@@ -217,7 +223,11 @@ def _positive_setting(name, default, *, minimum, maximum):
     return parsed
 
 
-def access_token_ttl_seconds():
+def access_token_ttl_seconds(policy=OPERATIONS):
+    if policy == ONEC_DRAFTS:
+        return _positive_setting(
+            "ONEC_MCP_DRAFTS_ACCESS_TOKEN_TTL_SECONDS", 1200, minimum=60, maximum=3600,
+        )
     return _positive_setting(
         "ADVISOR_OPERATIONS_MCP_ACCESS_TOKEN_TTL_SECONDS",
         600,
@@ -261,7 +271,13 @@ def _normalize_scopes(value, *, require_read=True, policy=OPERATIONS):
         raise OperationsMcpOAuthError("invalid_scope", "Некорректный OAuth scope.")
     else:
         values = {item for item in value.split() if item}
-    if not values or not values.issubset({policy.scope, OFFLINE_ACCESS_SCOPE}):
+    allowed = {policy.scope, OFFLINE_ACCESS_SCOPE}
+    if policy == ONEC_DRAFTS:
+        from pool_service.services.onec_chat_oauth import MAX_CONTEXT_SCOPES, valid_scope_syntax
+        extra = values - allowed
+        if len(extra) <= MAX_CONTEXT_SCOPES and all(valid_scope_syntax(s) for s in extra):
+            allowed |= extra
+    if not values or not values.issubset(allowed):
         raise OperationsMcpOAuthError("invalid_scope", "Запрошен неподдерживаемый OAuth scope.")
     if require_read and policy.scope not in values:
         raise OperationsMcpOAuthError(
@@ -391,7 +407,7 @@ def validate_authorization_request(params, policy=OPERATIONS):
     organization = target_organization(policy)
     if not client.principal.organization_scopes.filter(organization=organization).exists():
         raise OperationsMcpOAuthError("access_denied", "Operations principal не имеет target scope.", status=403)
-    return {
+    authorization = {
         "client": client,
         "state": state,
         "redirect_uri": params["redirect_uri"],
@@ -400,6 +416,10 @@ def validate_authorization_request(params, policy=OPERATIONS):
         "code_challenge": challenge,
         "organization_id": organization.id,
     }
+    if policy == ONEC_DRAFTS:
+        from pool_service.services.onec_chat_oauth import select_pending
+        select_pending(authorization)
+    return authorization
 
 
 def authorization_is_allowed(user, client, policy=OPERATIONS):
@@ -436,6 +456,14 @@ def _revoke_operations_grants(queryset, *, now, reason):
 
 
 def issue_authorization_code(*, authorization, user, policy=OPERATIONS):
+    if policy == ONEC_DRAFTS and authorization.get("chat_scope"):
+        from pool_service.services.onec_chat_oauth import approve
+        return approve(authorization, user, lambda: _issue_authorization_code(
+            authorization=authorization, user=user, policy=policy))
+    return _issue_authorization_code(authorization=authorization, user=user, policy=policy)
+
+
+def _issue_authorization_code(*, authorization, user, policy=OPERATIONS):
     client = authorization["client"]
     if authorization["resource"] != resource_url(policy) or not authorization_is_allowed(user, client, policy):
         raise OperationsMcpOAuthError(
@@ -504,8 +532,9 @@ def _grant_is_valid(grant, *, now, client, resource, policy=OPERATIONS):
     )
 
 
-def _issue_tokens(grant, *, scopes, family_id=None):
+def _issue_tokens(grant, *, scopes, policy, family_id=None):
     now = timezone.now()
+    access_ttl = access_token_ttl_seconds(policy)
     raw_access = _random_secret()
     raw_refresh = _random_secret() if OFFLINE_ACCESS_SCOPE in scopes else None
     access = FinanceMcpAccessToken.objects.create(
@@ -513,7 +542,7 @@ def _issue_tokens(grant, *, scopes, family_id=None):
         token_hash=_secret_hash(raw_access),
         audience=grant.resource,
         scopes=scopes,
-        expires_at=now + timedelta(seconds=access_token_ttl_seconds()),
+        expires_at=now + timedelta(seconds=access_ttl),
     )
     refresh = None
     if raw_refresh is not None:
@@ -529,7 +558,7 @@ def _issue_tokens(grant, *, scopes, family_id=None):
     response = {
         "access_token": raw_access,
         "token_type": "Bearer",
-        "expires_in": access_token_ttl_seconds(),
+        "expires_in": access_ttl,
         "scope": " ".join(scopes),
     }
     if raw_refresh is not None:
@@ -561,7 +590,7 @@ def exchange_authorization_code(params, policy=OPERATIONS):
             raise OperationsMcpOAuthError("invalid_grant", "Authorization code недействителен.")
         code.used_at = now
         code.save(update_fields=["used_at"])
-        response, _ = _issue_tokens(code.grant, scopes=list(code.scopes))
+        response, _ = _issue_tokens(code.grant, scopes=list(code.scopes), policy=policy)
     return response
 
 
@@ -615,7 +644,7 @@ def exchange_refresh_token(params, policy=OPERATIONS):
                 raise OperationsMcpOAuthError("invalid_scope", "Нельзя расширить Operations scope.")
             refresh.used_at = now
             response, replacement = _issue_tokens(
-                refresh.grant, scopes=scopes, family_id=refresh.family_id
+                refresh.grant, scopes=scopes, policy=policy, family_id=refresh.family_id
             )
             refresh.replaced_by = replacement
             refresh.save(update_fields=["used_at", "replaced_by"])
@@ -728,7 +757,7 @@ def protected_resource_metadata(policy=OPERATIONS):
     return {
         "resource": resource_url(policy),
         "authorization_servers": [issuer_url()],
-        "scopes_supported": [policy.scope],
+        "scopes_supported": list(ONEC_DRAFTS_CONNECTION_SCOPES) if policy == ONEC_DRAFTS else [policy.scope],
         "bearer_methods_supported": ["header"],
     }
 

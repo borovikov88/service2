@@ -3,10 +3,13 @@
 from contextlib import nullcontext
 from datetime import timedelta
 from email.message import EmailMessage
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
+
+from PIL import Image
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
@@ -20,12 +23,13 @@ from pool_service.client_crm_models import ClientBusinessRole, ClientCompanyLink
 from pool_service.communication_secrets import decrypt_secret, encrypt_secret
 from pool_service.crm_commercial_models import CrmDeal, CrmLead
 from pool_service.mailbox_forms import ComposeForm
-from pool_service.mailbox_models import CrmMailbox, MailLocation, MailSubmission
+from pool_service.mailbox_models import CrmMailbox, MailFolder, MailLocation, MailReadReceipt, MailSignature, MailSubmission
 from pool_service.models import Client, Employee, Organization, OrganizationAccess
 from pool_service.services import mailbox_imap as imap
 from pool_service.services.crm_commercial_commands import create_commercial_deal
 from pool_service.services.mailbox_access import mailbox_role
-from pool_service.services.mailbox_mime import header_data, parse_content
+from pool_service.services.mailbox_html import letter_document
+from pool_service.services.mailbox_mime import CONTENT_VERSION, body_preview, header_data, parse_content, preview_from_prefix
 from pool_service.services.mailbox_routing import bind_mail, contact_letters
 from pool_service.services.mailbox_sending import deliver
 from pool_service.services.mailbox_sync import store_letter, sync_mailbox
@@ -489,6 +493,358 @@ class MailboxTests(LeadFixture, TestCase):
             self.assertEqual(response.content, b"synthetic-data")
             self.assertIn("attachment", response["Content-Disposition"])
             self.assertEqual(response["Content-Security-Policy"], "sandbox")
+
+    def test_cached_blank_newsletter_is_repaired_and_real_file_downloads(self):
+        letter = self.letter()
+        letter.body_loaded = True
+        letter.save(update_fields=["body_loaded"])
+        folder = MailFolder.objects.create(mailbox=self.box, key="inbox", name="Inbox",
+                                           wire_name="INBOX", generation=5)
+        MailLocation.objects.create(letter=letter, folder=folder, generation=5, uid=10)
+        msg = message()
+        msg.set_content("   ")
+        msg.add_alternative(
+            '<p>Добрый день!</p><a href="https://example.org/tenders">Новые тендеры</a>'
+            '<a href="data:text/plain,hidden">Безопасный текст</a>'
+            '<img src="https://images.example.org/track" alt="">', subtype="html",
+        )
+        msg.add_attachment(b"PDF sample", maintype="application", subtype="pdf", filename="Выписка.pdf")
+        with patch.object(imap, "raw_message", return_value=msg.as_bytes()) as fetch:
+            detail = self.http.get(self.url("_detail", letter.pk))
+            self.assertIn('href="https://example.org/tenders"', detail.context["rich_document"])
+            self.assertNotContains(detail, "data:text/plain,hidden")
+            self.assertNotContains(detail, "images.example.org")
+            self.assertContains(detail, "Выписка.pdf")
+            self.http.get(self.url("_detail", letter.pk))
+            fetch.assert_called_once()
+            letter.refresh_from_db()
+            self.assertTrue(letter.preview.startswith("Новые тендеры"))
+            self.assertEqual(letter.content_version, CONTENT_VERSION)
+            file = self.http.get(self.url("_attachment", letter.pk, letter.attachments[0]["index"]))
+            self.assertEqual(file.content, b"PDF sample")
+        self.assertEqual(MailReadReceipt.objects.filter(letter=letter).count(), 1)
+        self.assertTrue(letter.needs_attention)
+
+    def test_reader_rechecks_original_mailbox_after_loading(self):
+        letter = self.letter()
+        second = Organization.objects.create(name="Second workspace")
+        OrganizationAccess.objects.create(organization=second, user=self.user, role="owner")
+
+        def load(_letter):
+            OrganizationAccess.objects.filter(organization=self.org, user=self.user).delete()
+            return message().as_bytes()
+
+        with patch.object(imap, "raw_message", side_effect=load) as fetch:
+            response = self.http.get(reverse("crm_mail_detail", args=[letter.pk]))
+        fetch.assert_called_once()
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(MailReadReceipt.objects.filter(letter=letter, user=self.user).exists())
+
+    def test_rich_letter_styles_cid_files_and_external_image_consent(self):
+        letter = self.letter()
+        source = message()
+        source.add_alternative(
+            '<style>.total { color:#155677; background-image:url(https://images.example.org/style.png) }</style>'
+            '<table><tr><td class="total">Итого</td></tr></table>'
+            '<img alt="Эмблема" src="cid:mark"><img alt="Баннер" src="https://images.example.org/banner.png">',
+            subtype="html",
+        )
+        png = BytesIO()
+        Image.new("RGB", (2, 2)).save(png, format="PNG")
+        source.get_body(preferencelist=("html",)).add_related(png.getvalue(), maintype="image", subtype="png", cid="<mark>")
+        with patch.object(imap, "raw_message", return_value=source.as_bytes()):
+            reader = self.http.get(self.url("_detail", letter.pk)).context["rich_document"]
+            self.assertIn(".total{color:#155677}", reader)
+            self.assertIn('class="total"', reader)
+            self.assertIn('src="data:image/png;base64,', reader)
+            self.assertNotIn("images.example.org", reader)
+            allowed = self.http.get(self.url("_detail", letter.pk) + "&images=1").context["rich_document"]
+            self.assertIn('src="https://images.example.org/banner.png"', allowed)
+            self.assertNotIn("style.png", allowed)
+        letter.refresh_from_db()
+        self.assertNotIn("base64", letter.body_html)
+        self.assertIn("Итого", letter.body)
+
+    def test_plain_form_preserves_unchanged_formatted_signature(self):
+        plain = "Отдел продаж"
+        html = '<p><strong style="font-family:Courier New">Отдел продаж</strong></p>'
+        signature = MailSignature.objects.create(organization=self.org, user=self.user, text=plain, html=html)
+        self.http.post(self.url("_signature"), {"text": plain})
+        signature.refresh_from_db()
+        self.assertEqual(signature.html, html)
+        compose = self.http.get(self.url("_compose")).context["form"]
+        data = {"token": compose.initial["token"], "to": "customer@example.org", "subject": "Расчёт",
+                "body": "Готово.\r\n\r\n" + plain}
+        with patch("pool_service.mailbox_views.deliver") as send:
+            send.return_value.status = "failed"
+            self.http.post(self.url("_compose"), data)
+        self.assertIn("Courier New", send.call_args.args[3]["html"])
+        self.assertIn("Готово.", send.call_args.args[3]["html"])
+        self.http.post(self.url("_signature"), {"text": "Другая подпись"})
+        signature.refresh_from_db()
+        self.assertFalse(signature.html)
+
+    def test_image_only_alternative_and_repeated_inline_budget(self):
+        letter = self.letter()
+        source = message()
+        source.set_content("Срок действия предложения до пятницы")
+        source.add_alternative('<img src="https://images.example.org/offer.png" alt="Предложение">', subtype="html")
+        with patch.object(imap, "raw_message", return_value=source.as_bytes()):
+            detail = self.http.get(self.url("_detail", letter.pk))
+            self.assertContains(detail, "Срок действия предложения до пятницы")
+            self.assertContains(detail, "Показать внешние изображения")
+            self.assertFalse(detail.context["rich_document"])
+            opted = self.http.get(self.url("_detail", letter.pk) + "&images=1")
+            self.assertIn('src="https://images.example.org/offer.png"', opted.context["rich_document"])
+        uri = "data:image/png;base64,AA=="
+        with patch("pool_service.services.mailbox_html.MAX_INLINE_URI_CHARS", len(uri) * 2):
+            document, _ = letter_document('<img src="cid:logo">' * 5, {"logo": uri})
+        self.assertEqual(document.count(uri), 2)
+
+    def test_other_brand_avatars_use_addresses_and_preserve_personal_initials(self):
+        cases = {"team@mail.ru": "mail", "user@mail.ru": "", "desk@awindex.ru": "awindex",
+                 "alerts@alfa-bank.info": "alfa", "events@sberbank-ast.ru": "sber",
+                 "receipt@taxcom.ru": "taxcom", "client@taxcom.ru.example.org": ""}
+        ids = {self.letter("Mail <" + address + ">").pk: brand for address, brand in cases.items()}
+        rows = self.http.get(self.url("")).context["page"]
+        self.assertEqual({r.pk: r.avatar_brand for r in rows}, ids)
+
+    def test_mark_read_from_list_is_personal_idempotent_and_does_not_process(self):
+        letter = self.letter()
+        url = self.url("_read", letter.pk)
+        self.assertEqual(self.http.get(url).status_code, 405)
+        with patch.object(imap, "mailbox_session") as session:
+            result = self.http.post(url + "&folder=review&page=2", {"user": 0})
+            self.assertRedirects(result, self.url("") + "&folder=review&page=2", fetch_redirect_response=False)
+            self.assertEqual(self.http.post(url, HTTP_X_REQUESTED_WITH="XMLHttpRequest").json(), {"read": True})
+            session.assert_not_called()
+        self.assertEqual(MailReadReceipt.objects.filter(letter=letter, user=self.user).count(), 1)
+        letter.refresh_from_db()
+        self.assertFalse(letter.body_loaded)
+        self.assertTrue(letter.needs_attention)
+        self.assertIsNone(letter.processed_at)
+        self.assertFalse(self.http.get(self.url("")).context["page"][0].unread)
+        other = get_user_model().objects.create_user("another-reader")
+        OrganizationAccess.objects.create(user=other, organization=self.org, role="manager")
+        self.http.force_login(other)
+        self.assertTrue(self.http.get(self.url("")).context["page"][0].unread)
+        guarded = Browser(enforce_csrf_checks=True)
+        guarded.force_login(other)
+        self.assertEqual(guarded.post(url).status_code, 403)
+        foreign = Organization.objects.create(name="Other inbox")
+        box = CrmMailbox.objects.create(organization=foreign, address="foreign@example.org")
+        foreign_letter = box.letters.create(fingerprint="b" * 64, sent_at=self.at)
+        self.assertEqual(self.http.post(self.url("_read", foreign_letter.pk)).status_code, 404)
+        OrganizationAccess.objects.filter(organization=self.org, user=other).update(role="service")
+        self.assertEqual(self.http.post(url).status_code, 403)
+        self.assertFalse(MailReadReceipt.objects.filter(user=other).exists())
+
+    def test_mail_row_avatar_timestamps_and_preexisting_attachment_metadata(self):
+        today = timezone.localtime(self.at).replace(hour=12, minute=20)
+        yesterday = today - timedelta(days=1)
+        branded = self.letter("Alerts <sender@notice.avito.ru>")
+        self.box.letters.filter(pk=branded.pk).update(sent_at=today)
+        other = self.letter("Анна Орлова <manager@other-avito.ru>")
+        self.box.letters.filter(pk=other.pk).update(
+            sent_at=yesterday, body_loaded=True, attachments=[{"index": 2, "name": "example.pdf"}])
+        outgoing = self.letter()
+        self.box.letters.filter(pk=outgoing.pk).update(outgoing=True, sent_at=today)
+        result = self.http.get(self.url(""))
+        rows = {r.pk: r for r in result.context["page"]}
+        self.assertEqual(rows[branded.pk].avatar_brand, "avito")
+        self.assertFalse(rows[other.pk].avatar_brand)
+        self.assertEqual(rows[other.pk].initials, "АО")
+        self.assertTrue(rows[other.pk].shows_files)
+        self.assertIsNone(rows[branded.pk].shows_files)
+        self.assertFalse(rows[branded.pk].show_date)
+        self.assertTrue(rows[outgoing.pk].show_date)
+        self.assertContains(result, f">{today:%H:%M}</time>")
+        self.assertContains(result, f">{today:%d.%m %H:%M}</time>")
+        self.assertContains(result, f">{yesterday:%d.%m %H:%M}</time>")
+        self.assertContains(result, 'title="Есть вложения"><svg', count=1)
+
+    def test_attachment_flags_for_mime_parts_without_reading_files(self):
+        plain = b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 50 2 NIL NIL)'
+        html = b'("TEXT" "HTML" NIL NIL NIL "7BIT" 64 2 NIL NIL)'
+        alternative = b'(' + plain + html + b' "ALTERNATIVE" NIL NIL)'
+        pdf = b'("APPLICATION" "PDF" NIL NIL NIL "BASE64" 52428800 NIL NIL)'
+        text_file = b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 80 2 NIL ("ATTACHMENT" NIL))'
+        connection = MagicMock()
+        connection.uid.return_value = ("OK", [
+            b"1 (UID 7 BODYSTRUCTURE " + alternative + b")",
+            b'2 (BODYSTRUCTURE (' + alternative + pdf + b' "MIXED") UID 8)',
+            b"3 (UID 9 BODYSTRUCTURE " + text_file + b")",
+            (b'4 (BODYSTRUCTURE ("TEXT" "PLAIN" ("NAME*0*" {13}', b'file (01).txt'),
+            b') NIL NIL "7BIT" 40 1 NIL NIL) UID 10)',
+            b'11 (BODYSTRUCTURE ' + pdf + b')',  # unsolicited unkeyed sequence
+            b'5 (UID 99 BODYSTRUCTURE ' + pdf + b')',
+        ])
+        self.assertEqual(imap.selected_attachment_flags(connection, {7, 8, 9, 10, 11}),
+                         {7: False, 8: True, 9: True, 10: True})
+        connection.uid.assert_called_once_with("FETCH", "7,8,9,10,11", "(UID BODYSTRUCTURE)")
+
+    def test_abbreviated_text_structure_reads_only_mime_headers(self):
+        plain = b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 5000000 20)'
+        mixed = b'(' + plain + b' "MIXED")'
+        disposition = b'Content-Disposition: attachment; filename="quote.txt"\r\n\r\n'
+        inline = b'Content-Type: text/plain\r\n\r\n'
+        section = "HEADER.FIELDS (CONTENT-TYPE CONTENT-DISPOSITION)"
+        connection = MagicMock()
+
+        def fetch(command, uids, fields):
+            self.assertEqual(command, "FETCH")
+            if fields == "(UID BODYSTRUCTURE)":
+                return "OK", [b"1 (UID 11 BODYSTRUCTURE " + plain + b")",
+                              b"2 (UID 12 BODYSTRUCTURE " + plain + b")",
+                              b"3 (UID 13 BODYSTRUCTURE " + mixed + b")"]
+            if fields == f"(UID BODY.PEEK[{section}]<0.8193>)":
+                self.assertEqual(uids, "11,12")
+                return "OK", [(f"1 (BODY[{section}]<0> {{{len(disposition)}}}".encode(), disposition), b" UID 11)",
+                              (f"2 (UID 12 BODY[{section}]<0> {{{len(inline)}}}".encode(), inline), b")"]
+            self.assertEqual((uids, fields), ("13", "(UID BODY.PEEK[1.MIME]<0.8193>)"))
+            return "OK", [(b"3 (UID 13 BODY[1.MIME]<0> {8193}", b"x" * 8193), b")"]
+        connection.uid.side_effect = fetch
+        self.assertEqual(imap.selected_attachment_flags(connection, {11, 12, 13}), {11: True, 12: False})
+        self.assertEqual(connection.uid.call_count, 3)
+
+    def test_delivery_status_has_a_clip_only_when_the_original_message_is_attached(self):
+        raw = (b'MIME-Version: 1.0\r\nContent-Type: multipart/report; boundary="status"\r\n\r\n'
+               b'--status\r\nContent-Type: text/plain\r\n\r\nDelivery failed\r\n'
+               b'--status\r\nContent-Type: message/delivery-status\r\n\r\n'
+               b'Reporting-MTA: dns; example.org\r\n\r\nAction: failed\r\nStatus: 5.1.1\r\n')
+        original = b'--status\r\nContent-Type: message/rfc822\r\n\r\nSubject: original\r\n\r\nExample\r\n'
+        text = b'("TEXT" "PLAIN" NIL NIL NIL "7BIT" 15 1 NIL NIL)'
+        status = b'("MESSAGE" "DELIVERY-STATUS" NIL NIL NIL "7BIT" 70)'
+        forwarded = b'("MESSAGE" "RFC822" NIL NIL NIL "7BIT" 50 (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) ' + text + b' 3)'
+        connection = MagicMock()
+        for file_part, mime_part, expected in ((b"", b"", False), (original, forwarded, True)):
+            connection.uid.return_value = ("OK", [b'1 (UID 4 BODYSTRUCTURE (' + text + status + mime_part + b' "REPORT"))'])
+            self.assertEqual(bool(parse_content(raw + file_part + b"--status--\r\n")[1]), expected)
+            self.assertEqual(imap.selected_attachment_flags(connection, {4}), {4: expected})
+
+    def test_preview_fetch_reads_only_requested_folder_generation_without_marking_read(self):
+        letter = self.letter()
+        folder = MailFolder.objects.create(mailbox=self.box, key="inbox", name="Inbox", wire_name="INBOX", generation=3)
+        MailLocation.objects.create(folder=folder, generation=3, letter=letter, uid=4, size=500)
+        second = self.letter()
+        url = self.url("_previews", folder.pk)
+        msg = message()
+        msg.set_content("Здравствуйте, коллеги!\nУточните сроки поставки.")
+        connection = MagicMock()
+        def fetch(_command, _uids, fields):
+            if fields == "(UID BODYSTRUCTURE)":
+                return "OK", [b'1 (BODYSTRUCTURE ("APPLICATION" "PDF" NIL NIL NIL "BASE64" 9000000) UID 4)']
+            return "OK", [(b"1 (BODY[]<0> {500}", msg.as_bytes()), b" UID 4)"]
+        connection.uid.side_effect = fetch
+        with (patch.object(imap, "mailbox_session", return_value=nullcontext(connection)),
+              patch.object(imap, "select", return_value=(4, 6)) as select):
+            self.assertEqual(self.http.post(url, {"letter": [letter.pk]}).json()["previews"], {})
+            connection.uid.assert_not_called()
+            select.return_value = (3, 5)
+            data = {"letter": [letter.pk, second.pk]}
+            expected = {"previews": {str(letter.pk): "Уточните сроки поставки."},
+                        "attachments": {str(letter.pk): True}}
+            self.assertEqual(self.http.post(url, data).json(), expected)
+            self.assertEqual(self.http.post(url, data).json(), expected)
+            self.assertEqual([call.args for call in connection.uid.call_args_list], [
+                ("FETCH", "4", "(UID BODY.PEEK[]<0.65536>)"), ("FETCH", "4", "(UID BODYSTRUCTURE)")])
+        self.assertFalse(MailReadReceipt.objects.exists())
+        letter.refresh_from_db()
+        self.assertFalse(letter.body_loaded)
+        self.assertTrue(letter.needs_attention)
+        self.assertContains(self.http.get(self.url("")), "Уточните сроки поставки.")
+        foreign_org = Organization.objects.create(name="Another mail organization")
+        foreign_box = CrmMailbox.objects.create(organization=foreign_org, address="separate@example.org")
+        foreign_folder = MailFolder.objects.create(mailbox=foreign_box, name="inbox", key="i", wire_name="i")
+        self.assertEqual(self.http.post(self.url("_previews", foreign_folder.pk), data).status_code, 404)
+        OrganizationAccess.objects.filter(organization=self.org, user=self.user).update(role="service")
+        self.assertEqual(self.http.post(url, data).status_code, 403)
+
+    def test_preview_and_attachment_lookups_can_recover_independently(self):
+        folder = MailFolder.objects.create(mailbox=self.box, key="inbox", name="Inbox", wire_name="INBOX", generation=3)
+        letter = self.letter()
+        MailLocation.objects.create(folder=folder, generation=3, letter=letter, uid=4, size=1000)
+        url = self.url("_previews", folder.pk)
+        with (patch.object(imap, "mailbox_session", return_value=nullcontext(MagicMock())),
+              patch.object(imap, "select", return_value=(3, 5)),
+              patch.object(imap, "selected_previews", side_effect=imap.MailUnavailable) as preview,
+              patch.object(imap, "selected_attachment_flags", return_value={4: True}) as flags):
+            result = self.http.post(url, {"letter": letter.pk}).json()
+            self.assertEqual(result, {"previews": {}, "attachments": {str(letter.pk): True}})
+            preview.side_effect = None
+            preview.return_value = {4: "Сроки поставки"}
+            flags.side_effect = imap.MailUnavailable
+            self.box.letters.filter(pk=letter.pk).update(has_attachments=None)
+            result = self.http.post(url, {"letter": letter.pk}).json()
+            self.assertEqual(result, {"previews": {str(letter.pk): "Сроки поставки"}, "attachments": {}})
+        self.assertFalse(MailReadReceipt.objects.exists())
+
+    def test_mail_reader_and_signature_belong_to_each_staff_member(self):
+        letter = self.letter()
+        letter.body_loaded = True
+        letter.body = "Доброе утро! Остатки на складе."
+        letter.save()
+        for age in (1, 5, 9, 41):
+            past = self.letter()
+            past.sent_at = self.at - timedelta(days=age)
+            past.save(update_fields=["sent_at"])
+        inbox = self.http.get(self.url(""))
+        self.assertEqual([row.date_group for row in inbox.context["page"]], ["Сегодня", "Вчера", "Неделя", "Месяц", "Ранее"])
+        self.assertContains(inbox, "Остатки на складе.")
+        self.assertTrue(inbox.context["page"][0].unread)
+        self.http.get(self.url("_detail", letter.pk))
+        self.assertFalse(self.http.get(self.url("")).context["page"][0].unread)
+        ajax = {"HTTP_X_MAIL_DIALOG": "1"}
+        address = self.url("_signature")
+        self.assertEqual(self.http.post(address, {"text": "Менеджер\r\nОтдел продаж"}, **ajax).json(),
+                         {"signature": "Менеджер\nОтдел продаж"})
+        compose = self.http.get(self.url("_compose"), **ajax)
+        self.assertEqual(compose.headers["X-Mail-Dialog"], "1")
+        self.assertNotContains(compose, "<html")
+        self.assertEqual(compose.context["form"].initial["body"], "\n\nМенеджер\nОтдел продаж")
+        reply = self.http.get(self.url("_reply", letter.pk), **ajax)
+        self.assertEqual(reply.context["form"].initial["body"], compose.context["form"].initial["body"])
+        other = get_user_model().objects.create_user("other-mail-reader")
+        OrganizationAccess.objects.create(organization=self.org, user=other, role="manager")
+        self.http.force_login(other)
+        self.assertTrue(self.http.get(self.url("")).context["page"][0].unread)
+        self.assertNotContains(self.http.get(address), "Отдел продаж")
+        self.http.post(address, {"text": "", "user": self.user.pk}, **ajax)
+        self.assertEqual(self.http.get(self.url("_compose")).context["form"].initial["body"], "")
+        self.assertEqual(MailSignature.objects.get(organization=self.org, user=self.user).text, "Менеджер\nОтдел продаж")
+
+    def test_truncated_base64_previews_and_html_after_large_stylesheet(self):
+        expected = "Проверка длинного письма"
+        for length in range(1, 6):
+            msg = EmailMessage()
+            msg["Subject"] = "x" * length
+            msg.set_content("Здравствуйте! " + (expected + " ") * 1800, cte="base64")
+            self.assertTrue(preview_from_prefix(msg.as_bytes()[:65536], partial=True).startswith(expected))
+
+        msg = EmailMessage()
+        msg.set_content("<style>" + " " * 1_100_000 + "</style><p>Доступен новый документ</p>",
+                        subtype="html", cte="8bit")
+        raw = msg.as_bytes()
+        connection = MagicMock()
+        def fetch(command, uids, params):
+            size = int(params.split("<0.")[1].split(">")[0])
+            return "OK", [(b"1 (UID 7 BODY[]<0>", raw[:size]), b")"]
+        connection.uid.side_effect = fetch
+        self.assertEqual(imap.selected_previews(connection, {7: len(raw)}), {7: "Доступен новый документ"})
+        self.assertEqual(parse_content(raw), ("Доступен новый документ", []))
+        connection.uid.side_effect = lambda *args: ("OK", [(b"1 (UID 7 BODY[]<0>", raw[:65536]), b")"])
+        self.assertEqual(imap.selected_previews(connection, {7: len(raw)}), {})
+
+    def test_preview_preserves_first_meaningful_sentence(self):
+        for raw, expected in (
+            ("Здравствуйте, Елена!\r\nСчёт приложен.", "Счёт приложен."),
+            ("Добрый день, подскажите цену.", "подскажите цену."),
+            ("Доброе утро! Отправили расчёт.", "Отправили расчёт."),
+            ("Елена, добрый день! Подтвердите дату.", "Подтвердите дату."),
+            ("Елена, уточните цену.", "Елена, уточните цену."),
+            ("Остатки на складе", "Остатки на складе"),
+        ):
+            self.assertEqual(body_preview(raw), expected)
 
     def test_outgoing_retries_and_attachment_without_remote_sent_copy(self):
         key = uuid4()

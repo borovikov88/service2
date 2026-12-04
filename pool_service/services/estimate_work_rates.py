@@ -7,7 +7,14 @@ from django.db import transaction
 from pool_service.estimate_models import PoolEstimateWorkRate
 from pool_service.models import Organization
 from .estimate_works import is_work, shared_base
-from .pool_estimates import EstimateInputError, VARIANTS, boolean, evaluate, number, string
+from .pool_estimates import (
+    COMMERCIAL_ROLES, VARIANTS, EstimateInputError, allowed_organizations,
+    boolean, evaluate, number, string,
+)
+
+
+def can_update_work_rates(user, organization):
+    return organization in allowed_organizations(user, roles=COMMERCIAL_ROLES)
 
 
 def identity(row):
@@ -74,6 +81,12 @@ def confirm_price(data, organization, user):
         if target is not None:
             previous = (original['price'] if original and identity(original) == identity(source) else None) if key == variant else target['price']
             targets.append((key, target, previous))
+    for _, target, _ in targets:
+        target['price'] = str(price) if price is not None else None
+        target['rate_source'] = 'Ручная цена текущей сметы'
+    if not can_update_work_rates(user, organization):
+        return {'snapshot': evaluate(snapshot), 'remembered': 0}
+
     remembered = 0
     with transaction.atomic():
         # Serializes first insert and concurrent raises for this tenant on MySQL.
@@ -82,8 +95,6 @@ def confirm_price(data, organization, user):
         existing_common = list(PoolEstimateWorkRate.objects.filter(organization=organization, identity=identity(source)).values_list('price', flat=True)) if shared else []
         minimum_raise = max([Decimal(shared), *existing_common]) if shared else None
         for key, target, previous in targets:
-            target['price'] = str(price) if price is not None else None
-            target['rate_source'] = 'Ручная цена текущей сметы'
             # Empty, equal and discounted rates change this quote only.
             if price is None or (previous is not None and price <= Decimal(previous)):
                 continue

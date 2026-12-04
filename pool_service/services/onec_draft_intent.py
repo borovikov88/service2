@@ -33,22 +33,37 @@ def _number(value, *, zero_allowed=False):
 
 
 def _line(value):
-    _fields(value, ("item", "quantity"), ("article", "unit", "price"))
+    _fields(value, ("item", "quantity"), ("article", "unit", "price", "vat_rate", "vat_amount"))
     row = {"item": _text(value["item"]), "quantity": _number(value["quantity"])}
-    for name in ("article", "unit"):
+    for name in ("article", "unit", "vat_rate"):
         if name in value:
             row[name] = _text(value[name], 100)
-    if "price" in value:
-        row["price"] = _number(value["price"], zero_allowed=True)
+    for name in ("price", "vat_amount"):
+        if name in value:
+            row[name] = _number(value[name], zero_allowed=True)
     return row
 
 
 def document_intent(value):
-    _fields(value, ("document_type",), ("organization", "counterparty", "source_number", "source_date", "lines", "details", "fields", "tables"))
+    _fields(value, ("document_type",), ("organization", "counterparty", "source_number", "source_date", "lines", "details", "fields", "tables", "tax", "currency"))
     intent = {"kind": "document", "document_type": _text(value["document_type"], 100)}
-    for name in ("organization", "counterparty", "source_number", "source_date", "details"):
+    for name in ("organization", "counterparty", "source_number", "source_date", "details", "currency"):
         if name in value:
             intent[name] = _text(value[name], 500 if name == "details" else 160)
+    if "tax" in value:
+        tax = value["tax"]
+        _fields(tax, (), ("price_includes_vat", "default_rate", "expected_total", "expected_vat"))
+        out = {}
+        if "price_includes_vat" in tax:
+            if type(tax["price_includes_vat"]) is not bool:
+                raise InvalidIntent("Признак включения НДС должен быть логическим.")
+            out["price_includes_vat"] = tax["price_includes_vat"]
+        if "default_rate" in tax:
+            out["default_rate"] = _text(tax["default_rate"], 30)
+        for name in ("expected_total", "expected_vat"):
+            if name in tax:
+                out[name] = _number(tax[name], zero_allowed=True)
+        intent["tax"] = out
     lines = value.get("lines", [])
     if not isinstance(lines, list) or len(lines) > 100:
         raise InvalidIntent("В одном документе допускается до 100 строк.")
@@ -109,9 +124,9 @@ def nomenclature_intent(value):
 
 
 def _card(value):
-    _fields(value, ("name", "unit"), ("article", "packaging", "group"))
+    _fields(value, ("name", "unit"), ("article", "packaging", "group", "item_type", "vat_category"))
     intent = {"kind": "nomenclature", "name": _text(value["name"]), "unit": _text(value["unit"], 100)}
-    for name in ("article", "packaging", "group"):
+    for name in ("article", "packaging", "group", "item_type", "vat_category"):
         if name in value:
             intent[name] = _text(value[name])
     return intent

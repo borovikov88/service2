@@ -1,0 +1,41 @@
+{% extends "pool_service/base.html" %}
+{% block title %}Консультант на сайте{% endblock %}
+{% block content %}
+<div class="mx-auto" style="max-width: 52rem">
+  <a href="{% url 'communications_channels' %}?org_id={{ org.pk }}">Каналы связи</a>
+  <h1 class="h3 mt-3">Консультант на сайте</h1>
+  {% if saved %}<p class="alert alert-success" role="status">Настройки сохранены.</p>{% endif %}
+  <form class="card card-body mb-4" method="post">{% csrf_token %}
+    {{ form.non_field_errors }}{{ form.revision }}
+    {% for field in form.visible_fields %}
+    <div class="mb-3">{% if field.name == 'enabled' %}{{ field }} {{ field.label_tag }}{% else %}<div>{{ field.label_tag }}</div>{{ field }}{% endif %}
+      {{ field.errors }}{% if field.help_text %}<div class="form-text">{{ field.help_text }}</div>{% endif %}
+    </div>{% endfor %}
+    <div><button type="submit" class="btn btn-primary">Сохранить</button></div>
+  </form>
+  {% if configured %}
+  <section class="card card-body mb-4" aria-labelledby="widget-install"><h2 class="h5" id="widget-install">Установить на сайт</h2>
+    <p>Выберите способ для вашего сайта. После установки приветствие и настройки меняются здесь.</p>
+    <h3 class="h6">WordPress</h3>
+    <p>В админке сайта откройте «Плагины → Добавить плагин → Загрузить плагин», выберите скачанный ZIP и активируйте его.</p>
+    <p><a class="btn btn-outline-primary" href="{% url 'site_widget_download' connection.pk 'wordpress' %}?org_id={{ org.pk }}">Скачать плагин WordPress</a></p>
+    <h3 class="h6">OpenCart 3</h3>
+    <p>Загрузите ZIP через «Расширения → Установка расширений». В списке модулей найдите «Ровик — консультант сайта» и нажмите «Установить».</p>
+    <p><a class="btn btn-outline-primary" href="{% url 'site_widget_download' connection.pk 'opencart' %}?org_id={{ org.pk }}">Скачать модуль OpenCart 3</a></p>
+    <h3 class="h6"><label for="widget-code">Код для других платформ</label></h3>
+    <p>Вставьте код в поле для внешних скриптов на всех страницах или в общий шаблон перед закрывающим тегом body.</p>
+    <textarea id="widget-code" class="form-control mb-2" rows="3" readonly>{{ snippet }}</textarea>
+    <div><button id="widget-copy" class="btn btn-outline-primary" type="button">Скопировать код</button></div>
+    <span class="small mt-2" id="widget-copy-state" role="status"></span>
+  </section>
+  {% endif %}
+</div>
+{% if configured %}<script>
+document.getElementById('widget-copy').addEventListener('click', async () => {
+  const field = document.getElementById('widget-code');
+  const status = document.getElementById('widget-copy-state');
+  try { await navigator.clipboard.writeText(field.value); status.textContent = 'Код скопирован.'; }
+  catch { field.focus(); field.select(); status.textContent = 'Код выделен. Скопируйте его через меню браузера.'; }
+});
+</script>{% endif %}
+{% endblock %}

@@ -160,6 +160,7 @@ def _wake_uploaded_audio_worker_if_needed(organization, *, include_fresh_pending
 def _dialog_scope(organization):
     return Conversation.objects.filter(
         organization=organization, connection__channel__organization=organization,
+        connection__channel__kind__in=CommunicationChannel.MESSAGE_KINDS,
     ).select_related("connection__channel", "assignee", "website_request", "client")
 
 
@@ -379,7 +380,7 @@ def dialog_updates(request):
 def conversation_identity(request, conversation_uuid):
     from django.template.loader import render_to_string
     organization = _context(request, "can_view_conversations")
-    conversation = get_object_or_404(Conversation.objects.select_related("client", "connection__channel"),
+    conversation = get_object_or_404(_dialog_scope(organization),
         uuid=conversation_uuid, organization=organization, connection__channel__organization=organization)
     response = JsonResponse({
         "identity_html": render_to_string("pool_service/communications/_conversation_identity.html", {"conversation": conversation}),
@@ -398,7 +399,7 @@ def conversation_identity(request, conversation_uuid):
 def conversation_reply(request, conversation_uuid):
     organization = _context(request, "can_reply_conversations")
     conversation = get_object_or_404(
-        Conversation.objects.select_related("connection__channel"),
+        _dialog_scope(organization),
         uuid=conversation_uuid,
         organization=organization,
     )
@@ -537,7 +538,7 @@ def conversation_reply(request, conversation_uuid):
 @transaction.atomic
 def conversation_take(request, conversation_uuid):
     organization = _context(request, "can_take_conversation")
-    conversation = get_object_or_404(Conversation.objects.select_for_update(), uuid=conversation_uuid, organization=organization)
+    conversation = get_object_or_404(Conversation.objects.select_for_update().filter(connection__channel__kind__in=CommunicationChannel.MESSAGE_KINDS), uuid=conversation_uuid, organization=organization)
     if conversation.assignee_id and conversation.assignee_id != request.user.id:
         raise PermissionDenied
     conversation.assignee = request.user
@@ -558,7 +559,7 @@ def conversation_take(request, conversation_uuid):
 @transaction.atomic
 def conversation_update(request, conversation_uuid):
     organization = _context(request, "can_view_conversations")
-    conversation = get_object_or_404(Conversation.objects.select_for_update(), uuid=conversation_uuid, organization=organization)
+    conversation = get_object_or_404(Conversation.objects.select_for_update().filter(connection__channel__kind__in=CommunicationChannel.MESSAGE_KINDS), uuid=conversation_uuid, organization=organization)
     status = request.POST.get("status")
     assignee_id = request.POST.get("assignee")
     if assignee_id is not None:
@@ -2574,9 +2575,7 @@ def _unread_dialog_count(user, organization):
     last_read = ConversationReadState.objects.filter(
         conversation=OuterRef("pk"), user=user,
     ).values("last_read_at")[:1]
-    return Conversation.objects.filter(
-        organization=organization, connection__channel__organization=organization,
-    ).exclude(status=Conversation.STATUS_DONE).alias(
+    return _dialog_scope(organization).exclude(status=Conversation.STATUS_DONE).alias(
         last_incoming_at=Subquery(last_incoming), read_at=Subquery(last_read),
     ).filter(last_incoming_at__isnull=False).filter(
         Q(read_at__isnull=True) | Q(last_incoming_at__gt=F("read_at")),
@@ -2630,9 +2629,7 @@ def communication_notification_feed(request):
         "notifications": result,
         "resolved_ids": resolved_ids,
         "unread_dialogs": _unread_dialog_count(request.user, organization),
-        "unanswered_dialogs": with_reply_state(Conversation.objects.filter(
-            organization=organization, connection__channel__organization=organization,
-        ).exclude(status=Conversation.STATUS_DONE)).filter(
+        "unanswered_dialogs": with_reply_state(_dialog_scope(organization).exclude(status=Conversation.STATUS_DONE)).filter(
             last_exchange_direction=ConversationMessage.DIRECTION_IN,
         ).count(),
     })

@@ -6,12 +6,19 @@
 <main class="container py-4" style="max-width: 720px;">
   <section class="admin-card card shadow-sm">
     <div class="card-body p-4">
-      <div class="admin-page-header"><h1 class="h3 mb-3">{% if onec_drafts %}Черновики 1С{% else %}Подключение Service2 Operations{% endif %}</h1></div>
+      <div class="admin-page-header"><h1 class="h3 mb-3">{% if chat_consent %}Доступ к документам 1С{% elif onec_drafts %}Черновики 1С{% else %}Подключение Service2 Operations{% endif %}</h1></div>
       {% if onec_drafts %}
-      {% if onec_chat_identity %}
+      {% if chat_consent %}
+      <p>Вы: <strong>{{ display_name }}</strong></p>
+      <p>Разрешите Ровику работать с документами 1С от вашего имени в этом чате. Документы создаются без проведения. Их состав и новые карточки номенклатуры вы согласуете в ChatGPT.</p>
+      <p class="text-muted">Для другого чата потребуется отдельное разрешение.</p>
+      {% elif onec_chat_identity %}
       <p>Приложение <strong>{{ client.display_name }}</strong> сможет создавать непроведённые документы и номенклатуру в 1С через настроенное подключение. В каждом чате сотрудник отдельно подтверждает личность в Ровике. Автор документа определяется по его подтверждённой привязке к пользователю 1С. Состав документов и новые карточки согласуются в ChatGPT.</p>
       {% else %}
       <p>Приложение <strong>{{ client.display_name }}</strong> сможет создавать непроведённые документы в 1С через настроенную учётную запись подключения. Оно передаст пустого автора и проверит ответ 1С. Заполнение автора при дальнейшей записи зависит от настроек вашей 1С. Создание номенклатуры требует отдельного подтверждения в Ровике.</p>
+      {% endif %}
+      {% if "offline_access" in scope %}
+      <p>Вы разрешаете ChatGPT автоматически продлевать это подключение. Доступ можно отозвать.</p>
       {% endif %}
       {% else %}
       <p>
@@ -42,7 +49,7 @@
           <input type="hidden" name="{{ key }}" value="{{ value }}">
         {% endfor %}
         <input type="hidden" name="consent_binding" value="{{ consent_binding }}">
-        <button class="btn btn-primary" type="submit" name="decision" value="approve">{% if onec_drafts %}Подключить черновики 1С{% else %}Разрешить управление задачами{% endif %}</button>
+        <button class="btn btn-primary" type="submit" name="decision" value="approve">{% if chat_consent %}Разрешить доступ{% elif onec_drafts %}Подключить черновики 1С{% else %}Разрешить управление задачами{% endif %}</button>
         <button class="btn btn-outline-secondary" type="submit" name="decision" value="deny">Отказать</button>
       </form>
     </div>

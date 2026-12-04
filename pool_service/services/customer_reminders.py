@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, F, Min, OuterRef, Q
 from django.db.models.functions import Coalesce
 from django.urls import reverse
 
@@ -22,6 +22,7 @@ from pool_service.services.crm_lead_access import can_read_lead
 from pool_service.services.notifications import notify_users
 from pool_service.staff_call_models import StaffAccount
 from pool_service.staff_structure_models import DepartmentAssignment, StaffDepartment
+from .site_callbacks import callback_url, pending_requests
 from .customer_reminder_calendar import BARNAUL, previous_workday_open, reminder_step, summary_ready, working_start
 
 
@@ -60,11 +61,11 @@ class Work:
 
     @property
     def label(self):
-        return {"message": "Ответить в чате", "call": "Перезвонить", "lead": "Разобрать лид"}[self.kind]
+        return {"message": "Ответить в чате", "call": "Перезвонить", "callback": "Перезвонить по заявке с сайта", "lead": "Разобрать лид"}[self.kind]
 
     @property
     def title(self):
-        if self.kind == "lead":
+        if self.kind in ("lead", "callback"):
             return f"Лид №{self.source.pk}"
         if self.kind == "message":
             return self.source.display_name
@@ -72,8 +73,8 @@ class Work:
 
     @property
     def url(self):
-        if self.kind == "lead":
-            return reverse("crm_live_lead_detail", args=[self.source.pk]) + "?" + urlencode({"org_id": self.source.organization_id})
+        if self.kind in ("lead", "callback"):
+            return callback_url(self.source)
         if self.kind == "message":
             return reverse("communications_conversations") + "?" + urlencode({
                 "org_id": self.source.organization_id, "conversation": self.source.uuid,
@@ -183,11 +184,23 @@ def _call_work(organization, source_id=None, *, since=None):
                    lead_for_call(organization, call), retry=bool(retry_at))
 
 
+def _callback_work(organization, source_id=None, *, since=None):
+    receipts = pending_requests(organization).filter(callback_lead__is_archived=False).exclude(callback_lead__status="closed")
+    if source_id is not None:
+        receipts = receipts.filter(callback_lead_id=source_id)
+    groups = receipts.values("callback_lead_id", "callback_task_id").annotate(first_request=Min("submitted_at"))
+    if since is not None:
+        groups = groups.filter(first_request__gte=since)
+    for row in groups.iterator(chunk_size=128):
+        lead = CrmLead.objects.get(pk=row["callback_lead_id"], organization=organization)
+        yield Work("callback", lead, row["first_request"], row["callback_task_id"], lead)
+
+
 def _lead_work(organization, source_id=None, *, since=None):
     leads = CrmLead.objects.filter(
         Q(status="new") | Q(needs_review=True),
         organization=organization, kind="client", is_archived=False,
-    ).exclude(status="closed")
+    ).exclude(status="closed").filter(~Exists(pending_requests(organization).filter(callback_lead=OuterRef("pk"))))
     if source_id is not None:
         leads = leads.filter(pk=source_id)
     if since is not None:
@@ -199,6 +212,7 @@ def _lead_work(organization, source_id=None, *, since=None):
 def work_items(organization, *, since=None):
     yield from _chat_work(organization, since=since)
     yield from _call_work(organization, since=since)
+    yield from _callback_work(organization, since=since)
     yield from _lead_work(organization, since=since)
 
 
@@ -303,7 +317,7 @@ def _work_step(work, policy, now):
 
 
 def _current_work(work, organization):
-    source = {"message": _chat_work, "call": _call_work, "lead": _lead_work}[work.kind]
+    source = {"message": _chat_work, "call": _call_work, "lead": _lead_work, "callback": _callback_work}[work.kind]
     return next(source(organization, work.source.pk), None)
 
 

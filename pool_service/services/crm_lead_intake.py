@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from pool_service.client_crm_models import ClientBusinessRole
 from pool_service.client_phone_matching import clients_by_phone
-from pool_service.communication_models import PhoneCall, TelephonyEmployeeIdentity
+from pool_service.communication_models import CommunicationChannel, PhoneCall, TelephonyEmployeeIdentity
 from pool_service.crm_commercial_models import (
     CrmEvent, CrmIntakeActivation, CrmLead, CrmLeadSource, CrmLeadThread,
 )
@@ -127,6 +127,7 @@ def consume_incoming(event, source, operation_identity):
         state="done", error_code="contact_category_ignored",
     ).exists():
         return "contact_category_ignored"
+    callback = event.source_type == "message" and event.provider_kind == CommunicationChannel.KIND_SITE_CALLBACK
     identity = source_identity(organization, source)
     category_outcome = _contact_category_outcome(organization, source, identity)
     if category_outcome:
@@ -148,9 +149,10 @@ def consume_incoming(event, source, operation_identity):
             if work_context and work_context.lead_id:
                 explicit_lead = CrmLead.objects.select_for_update().filter(pk=work_context.lead_id, organization=organization).first()
         from .crm_communication_routing import route_to_deal
-        disposition = route_to_deal(event, organization, identity, _context_key(event), work_context)
-        if disposition:
-            return disposition
+        if not callback:
+            disposition = route_to_deal(event, organization, identity, _context_key(event), work_context)
+            if disposition:
+                return disposition
         matches = [explicit_lead] if explicit_lead else matching_active_leads(organization, identity)
         if len(matches) > 1:
             # Preserve retry until the conflicting leads can be resolved.
@@ -172,9 +174,14 @@ def consume_incoming(event, source, operation_identity):
                 lead = candidate
         created = lead is None
     if created:
+        title = "Входящее обращение — требуется уточнение"
+        if callback:
+            title = f"Заявка с сайта · {source.conversation.website_request.service}"[:255]
+        elif event.source_type == "call":
+            title = call_title(source.phone_number, source.result == PhoneCall.RESULT_MISSED, source.direction)
         lead = CrmLead.objects.create(
             organization=organization, client=identity.client, contact=identity.contact, identity_origin="incoming",
-            title=call_title(source.phone_number, source.result == PhoneCall.RESULT_MISSED, source.direction) if event.source_type == "call" else "Входящее обращение — требуется уточнение",
+            title=title,
             acquisition_source=event.provider_kind if event.source_type == "message" else "",
             first_contact_channel=event.provider_kind, first_occurred_at=event.occurred_at,
             received_at=event.received_at, last_activity_at=event.occurred_at or event.received_at,
@@ -209,7 +216,8 @@ def consume_incoming(event, source, operation_identity):
     stamp = event.occurred_at or event.received_at
     if lead.last_activity_at is None or stamp > lead.last_activity_at:
         lead.last_activity_at = stamp
-    lead.needs_review = True
+    if created or not callback:
+        lead.needs_review = True
     lead.revision += 1
     lead.save()
     diff = {"revision": {"before": before, "after": lead.revision}}
@@ -219,6 +227,12 @@ def consume_incoming(event, source, operation_identity):
         diff["status"] = {"before": old_status, "after": lead.status}
     assignment_event = CrmEvent.objects.create(organization=organization, lead=lead,
         event_type="lead.incoming", occurred_at=stamp, safe_diff=diff)
+    if callback:
+        from .site_callbacks import record_callback
+        record_callback(lead, source.conversation.website_request)
+    elif old_assignee != lead.assignee_id:
+        from .site_callbacks import sync_callback_responsibles
+        sync_callback_responsibles(lead)
     if event.source_type != "call" and lead.assignee_id and old_assignee != lead.assignee_id:
         from .crm_assignment_notifications import notify_assignment
         notify_assignment(assignment_event, lead.assignee)

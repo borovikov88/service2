@@ -107,7 +107,7 @@ def _normalize(kind, changes):
     allowed = {
         "lead.create": EDIT_FIELDS | {"next_action", "responsible_id"},
         "lead.new_need": EDIT_FIELDS | {"next_action", "responsible_id"},
-        "lead.take": {"next_action"},
+        "lead.take": {"next_action", "callback_task_id"},
         "lead.disposition": {"column", "reason", "next_action", "expected_task_version", "target_deal_id"},
         "lead.acknowledge": set(),
         "lead.edit": EDIT_FIELDS | {"next_action", "expected_task_version"},
@@ -121,11 +121,12 @@ def _normalize(kind, changes):
         raise ValidationError("Fields unavailable for this lead command.")
     required = {
         "lead.create": {"title", "need", "next_action"}, "lead.new_need": {"title", "need", "next_action"},
-        "lead.take": {"next_action"},
         "lead.disposition": {"column"}, "lead.transition": {"status"},
         "lead.complete_customer": {"customer"},
         "lead.qualify": {"deals"}, "lead.add_deal": {"deals"},
     }.get(kind, set())
+    if kind == "lead.take" and len(changes) != 1:
+        raise ValidationError("Выберите одно следующее действие.")
     if not required <= set(changes):
         raise ValidationError("Required lead fields are missing.")
     result = {}
@@ -402,6 +403,12 @@ def execute_lead_command(*, actor, organization, operation_key, command_type,
         # establish an old MySQL RR snapshot for subsequent source checks.
         # Task feedback locks task -> actor; preserve that ordering below.
         task_ids = set(CrmLead.objects.using(using).select_for_update().filter(pk__in=[subject_id, (previous.result.get("lead_id") if previous else None)], organization=organization).values_list("next_task_id", flat=True))
+        if command_type == "lead.take" and values.get("callback_task_id"):
+            from pool_service.communication_models import WebsiteRequest
+            task_ids.update(WebsiteRequest.objects.using(using).filter(
+                callback_lead_id=subject_id, callback_lead__organization=organization,
+                conversation__organization=organization, callback_task__organization=organization,
+                callback_task_id=values["callback_task_id"]).values_list("callback_task_id", flat=True))
         if previous:
             task_ids.add(previous.result.get("task_id"))
             task_ids.update(CrmDealNextAction.objects.using(using).filter(
@@ -611,7 +618,12 @@ def execute_lead_command(*, actor, organization, operation_key, command_type,
             if lead.assignee_id is not None or lead.status != "new" or lead.result:
                 raise CommercialConflict("Обращение уже назначено или обработано.")
             lead.assignee, lead.status = actor, "working"
-            task = create_lead_next_task(using, actor, lead, values["next_action"])
+            if "callback_task_id" in values:
+                from .site_callbacks import adopt_callback
+                task = adopt_callback(lead, tasks.get(values["callback_task_id"]), actor)
+                lead.needs_review = False
+            else:
+                task = create_lead_next_task(using, actor, lead, values["next_action"])
             lead.revision += 1
         elif command_type == "lead.acknowledge":
             if lead.status != "closed" or not lead.needs_review:
@@ -884,6 +896,10 @@ def execute_lead_command(*, actor, organization, operation_key, command_type,
             from pool_service.crm_commercial_models import CrmCardComment
             CrmCardComment.objects.using(using).create(event=event, body=values["body"])
         assigned = diff.get('assignee_id', {})
+        if any(diff.get(key, {}).get("before") != diff.get(key, {}).get("after")
+               for key in ("assignee_id", "status", "is_archived")):
+            from .site_callbacks import sync_callback_responsibles
+            sync_callback_responsibles(lead)
         if command_type != "lead.qualify" and assigned.get('after') is not None and assigned.get('after') != assigned.get('before'):
             from .crm_assignment_notifications import notify_assignment
             notify_assignment(event, lead.assignee)

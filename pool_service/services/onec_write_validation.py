@@ -6,19 +6,23 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 
 from .onec_write_connection import IDENT, ITEMS, UNITS, WriteError, guid, reference_filter
+from .onec_trade_tax import TRADE
 
 
 ORDER = "Document_ЗаказПоставщику"
 TRANSFER = "Document_ПеремещениеЗапасов"
 STOCK_ROWS = {"Запасы": ["Номенклатура_Key", "Количество"]}
 PROFILES = {
-    ORDER: {"fields": ["Организация_Key", "Контрагент_Key"], "tables": STOCK_ROWS},
+    **{entity: {"fields": ["Организация_Key", "Контрагент_Key", "ВалютаДокумента_Key", "ВидОперации", "НалогообложениеНДС"],
+                "tables": {"Запасы": ["Номенклатура_Key", "Количество", "Цена", "ЕдиницаИзмерения", "СтавкаНДС_Key", "СуммаНДС", "Сумма", "Всего"]}}
+       for entity in TRADE},
     TRANSFER: {"fields": ["Организация_Key", "СтруктурнаяЕдиница_Key", "СтруктурнаяЕдиницаПолучатель_Key"],
                "tables": STOCK_ROWS},
 }
 KNOWN_REFERENCES = {
     "Организация_Key": "Catalog_Организации", "Контрагент_Key": "Catalog_Контрагенты",
     "Номенклатура_Key": ITEMS, "СтруктурнаяЕдиница_Key": "Catalog_СтруктурныеЕдиницы",
+    "ВалютаДокумента_Key": "Catalog_Валюты", "Договор_Key": "Catalog_ДоговорыКонтрагентов",
     "СтруктурнаяЕдиницаПолучатель_Key": "Catalog_СтруктурныеЕдиницы", "ЕдиницаИзмерения_Key": UNITS,
 }
 
@@ -69,13 +73,25 @@ def _qualified(writer, value):
 
 def _link_target(writer, owner_type, field):
     # EDM v3 associations on the declared table-row or header type override UNF fallbacks.
-    navigation = writer.edm_navigations.get((owner_type, field.removesuffix("_Key")))
+    order_stock_row = _qualified(writer, owner_type)
+    if field == "СтавкаНДС_Key" and order_stock_row in {f"StandardODATA.{entity}_Запасы_RowType" for entity in TRADE}:
+        # Fresh can expose the association on the standalone table part only.
+        navigation = (writer.edm_navigations.get((order_stock_row, "СтавкаНДС"))
+                      or writer.edm_navigations.get((order_stock_row.removesuffix("_RowType"), "СтавкаНДС")))
+        declared = "StandardODATA.Catalog_СтавкиНДС"
+    else:
+        navigation = writer.edm_navigations.get((owner_type, field.removesuffix("_Key")))
+        declared = None
     if navigation:
         declared = writer.edm_ends.get((_qualified(writer, navigation[0]), navigation[1]))
-        if declared:
-            entities = [entity for entity, schema in writer.entities.items() if schema.entity_type == _qualified(writer, declared)]
-            if len(entities) == 1:
-                return entities[0]
+        if not declared:
+            return None
+    if declared:
+        target_type = _qualified(writer, declared)
+        entities = [entity for entity, schema in writer.entities.items() if schema.entity_type == target_type]
+        if len(entities) == 1:
+            return entities[0]
+        return None
     return KNOWN_REFERENCES.get(field)
 
 

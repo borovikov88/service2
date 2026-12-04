@@ -1,3 +1,4 @@
+from . import site_widgets, site_widget_packages
 from . import mailbox_views
 from . import crm_role_views
 from . import crm_construction_views
@@ -270,6 +271,7 @@ from .communication_api import (
     website_outbox,
     website_outbox_ack,
     website_request_create,
+    site_callback_create,
 )
 
 from .avito_improvement_views import service_improvement_proposals
@@ -308,7 +310,12 @@ urlpatterns = [
     path("api/communications/max/<uuid:public_id>/webhook/", max_webhook, name="max_webhook"),
     path("api/communications/avito/<uuid:public_id>/<str:webhook_token>/webhook/", avito_webhook, name="avito_webhook"),
     path("api/communications/megafon/<uuid:public_id>/webhook/", megafon_webhook, name="megafon_webhook"),
+    path("api/communications/website/widget/<uuid:public_id>/", site_widgets.public_widget, name="site_widget_public"),
+    path("communications/channels/widgets/new/", site_widgets.settings_view, name="site_widget_new"),
+    path("communications/channels/widgets/<int:connection_id>/", site_widgets.settings_view, name="site_widget_settings"),
+    path("communications/channels/widgets/<int:connection_id>/install/<slug:cms>/", site_widget_packages.download, name="site_widget_download"),
     path("api/communications/website/<uuid:public_id>/chat/messages/", website_chat_message, name="website_chat_message"),
+    path("api/communications/site-callback/<uuid:public_id>/", site_callback_create, name="site_callback_create"),
     path("api/communications/website/<uuid:public_id>/requests/", website_request_create, name="website_request_create"),
     path("api/communications/website/<uuid:public_id>/chat/<str:session_id>/outbox/", website_outbox, name="website_chat_outbox"),
     path("api/communications/website/<uuid:public_id>/chat/<str:session_id>/outbox/ack/", website_outbox_ack, name="website_chat_outbox_ack"),
@@ -319,10 +326,13 @@ urlpatterns = [
     path("communications/channels/mail/new/", mailbox_views.setup, name="crm_mail_add"),
     path("communications/channels/mail/<int:mailbox_id>/", mailbox_views.setup, name="crm_mail_account"),
     path("communications/mail/refresh/", mailbox_views.refresh, name="crm_mail_refresh"),
+    path("communications/mail/folder/<int:folder_id>/previews/", mailbox_views.previews, name="crm_mail_previews"),
+    path("communications/mail/signature/", mailbox_views.signature, name="crm_mail_signature"),
     path("communications/mail/new/", mailbox_views.compose, name="crm_mail_compose"),
     path("communications/mail/<int:pk>/", mailbox_views.detail, name="crm_mail_detail"),
     path("communications/mail/<int:pk>/link/", mailbox_views.link, name="crm_mail_link"),
     path("communications/mail/<int:pk>/reply/", mailbox_views.compose, name="crm_mail_reply"),
+    path("communications/mail/<int:pk>/read/", mailbox_views.mark_read, name="crm_mail_read"),
     path("communications/mail/<int:pk>/processed/", mailbox_views.processed, name="crm_mail_processed"),
     path("communications/mail/<int:pk>/files/<int:index>/", mailbox_views.attachment, name="crm_mail_attachment"),
     path("communications/updates/", dialog_updates, name="communication_dialog_updates"),

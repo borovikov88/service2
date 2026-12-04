@@ -12,7 +12,7 @@ from pool_service.crm_quote_models import CrmQuote, CrmQuoteEvent
 from pool_service.estimate_models import PoolEstimateVersion
 from .crm_commercial_access import deals_for_user
 from .crm_commercial_commands import _locked_organization, _authorize, _owned_deal, CommercialConflict
-from .pool_estimates import allowed_organizations, VARIANTS
+from .pool_estimates import allowed_organizations, COMMERCIAL_ROLES, VARIANTS
 from .permissions import company_has_access
 from . import estimate_documents
 
@@ -28,8 +28,8 @@ def scope(deal):
 
 
 def read_deal(actor, organization, deal_id):
-    if organization.pk not in {org.pk for org in allowed_organizations(actor)}:
-        raise PermissionDenied('Требуется существующий доступ к калькулятору этой организации.')
+    if organization not in allowed_organizations(actor, roles=COMMERCIAL_ROLES):
+        raise PermissionDenied('Недостаточно прав для работы с КП в CRM этой организации.')
     deal = deals_for_user(actor, organization).select_related('client','pipeline').filter(pk=deal_id).first()
     if not deal: raise PermissionDenied('Сделка недоступна.')
     from pool_service.client_queries import readable_clients

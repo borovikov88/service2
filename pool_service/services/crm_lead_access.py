@@ -122,7 +122,7 @@ def _source_access_annotations(user, organization, *, assignment_subject=None, s
         conversation__organization_id=org_id,
         conversation__connection_id=OuterRef("inbox__connection_id_snapshot"),
         conversation__external_id=OuterRef("inbox__namespace"),
-        conversation__connection__channel__kind__in=CommunicationChannel.MESSAGE_KINDS,
+        conversation__connection__channel__kind__in=CommunicationChannel.INTAKE_MESSAGE_KINDS,
         intake_received_at__isnull=False,
         intake_scope__organization=org_id,
         intake_scope__account=OuterRef("inbox__account_id_snapshot"),
@@ -138,7 +138,7 @@ def _source_access_annotations(user, organization, *, assignment_subject=None, s
         | Q(direction="out", sent_by__isnull=False, _crm_reply=OuterRef("inbox__external_id")))
     valid_messages = messages
     if not capabilities["can_view_conversations"]:
-        messages = messages.none()
+        messages = messages.filter(conversation__connection__channel__kind=CommunicationChannel.KIND_SITE_CALLBACK)
     calls = PhoneCall.objects.filter(
         pk=OuterRef("inbox__source_id"), organization_id=org_id,
         source_kind=PhoneCall.SOURCE_TELEPHONY, direction__in=('in', 'out', 'internal'),
@@ -186,15 +186,9 @@ def leads_for_user(user, organization, *, assignment_subject=None):
         return CrmLead.objects.none()
     # Structural corruption still closes the card. A private/unauthorized event
     # alone cannot suppress independent, readable work in a mixed card.
-    # Anchor each correlated check to this family's source primary keys first.
-    # Joining positive tenant/source predicates directly to the OR of two lead
-    # IDs lets some planners start at every inbox row in the organization.
-    # The locator subquery still includes malformed links for the denial check.
-    source_ids = CrmLeadSource.objects.filter(
-        Q(lead_id=OuterRef(OuterRef("pk")))
-        | Q(lead_id=OuterRef(OuterRef("origin_lead_id"))))
-    sources = _source_access_annotations(user, organization, assignment_subject=assignment_subject).filter(
-        pk__in=source_ids.values('pk'))
+    # Keep direct and origin checks separately indexed, including malformed
+    # links for the denial check; a combined OR/IN can scan every inbox row.
+    sources = _source_access_annotations(user, organization, assignment_subject=assignment_subject)
     valid = Q(organization_id=organization.pk, lead__organization_id=organization.pk,
         inbox__organization_id=organization.pk, inbox__scope_verified=True, _crm_channel=True) & (
         Q(inbox__source_type='call', inbox__provider_kind='megafon', _crm_call_valid=True)
@@ -203,7 +197,7 @@ def leads_for_user(user, organization, *, assignment_subject=None):
     readable = sources.filter(_readable_source_scope(organization))
     from pool_service.staff_call_models import CallWorkContext
     from .call_access import scope_calls
-    from .crm_card_privacy import exclude_private_only_cards
+    from .crm_card_privacy import _lead_family_exists, exclude_private_only_cards
     contexts = CallWorkContext.objects.filter(organization=organization,
         lead_id=OuterRef(OuterRef('pk'))).values('call_id')
     activity = PhoneCall.objects.filter(organization=organization).exclude(direction='internal').filter(
@@ -216,8 +210,8 @@ def leads_for_user(user, organization, *, assignment_subject=None):
         Q(contact__isnull=True) | Q(contact__organization_id=organization.pk, contact__client_type='private')
     ).filter(
         Q(origin_lead__isnull=True) | Q(origin_lead__organization_id=organization.pk, origin_lead__origin_lead__isnull=True)
-    ).alias(_crm_forbidden_source=Exists(forbidden), _crm_any_source=Exists(sources),
-        _crm_readable_source=Exists(readable), _crm_readable_activity=Exists(activity)).filter(_crm_forbidden_source=False).filter(
+    ).alias(_crm_forbidden_source=_lead_family_exists(forbidden), _crm_any_source=_lead_family_exists(sources),
+        _crm_readable_source=_lead_family_exists(readable), _crm_readable_activity=Exists(activity)).filter(_crm_forbidden_source=False).filter(
         Q(_crm_any_source=False) | Q(_crm_readable_source=True) | Q(_crm_readable_activity=True))
     return exclude_private_only_cards(queryset, organization, kind='lead')
 
@@ -327,6 +321,8 @@ def source_metadata_many(*, user, organization, leads, limit=1, before=None):
             metadata.update(phone=message.conversation.provider_phone or message.conversation.participant_phone or "", url=reverse("communications_conversations") + "?" + urlencode({"conversation": str(message.conversation.uuid), "org_id": organization.pk}),
                 label={"avito": "Сообщение Авито", "max": "Сообщение MAX"}.get(event.provider_kind, "Обращение с сайта"),
                 contact_name=message.sender_name or "", direction=message.direction, message_id=message.pk)
+            if event.provider_kind == CommunicationChannel.KIND_SITE_CALLBACK:
+                metadata.update(url="", label="Заявка с основного сайта")
         else:
             call = calls.get(event.source_id)
             if not call or call.pk in private_ids:

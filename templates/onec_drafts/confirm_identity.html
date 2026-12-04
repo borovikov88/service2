@@ -1,17 +1,32 @@
-{% extends "onec_drafts/base.html" %}
-{% block title %}Подтверждение сотрудника{% endblock %}
+{% extends "pool_service/base.html" %}
+{% block title %}Доступ к документам 1С · Ровик{% endblock %}
 {% block content %}
-<h1>{% if done %}Личность подтверждена{% else %}Подтвердите личность{% endif %}</h1>
-<p>Вы: <strong>{{ display_name }}</strong></p>
-{% if message %}<p role="alert">{{ message }}</p>{% endif %}
-{% if done %}
-<p>Вернитесь в открытый чат ChatGPT. Согласование и создание документов продолжатся там.</p>
-{% elif not message %}
-<p>Этот чат будет работать от вашего имени. В новом чате потребуется новое подтверждение.</p>
-<form method="post">{% csrf_token %}
-  <input type="hidden" name="account_binding" value="{{ account_binding }}">
-  <button type="submit">Подтвердить</button>
-</form>
-<p>Если указано чужое имя, сначала войдите в Ровик под своей учётной записью.</p>
-{% endif %}
+{% include "pool_service/_admin_workspace_styles.html" %}
+<div class="admin-desktop admin-form">
+  <main class="container py-4" style="max-width: 720px;">
+    <section class="admin-card card shadow-sm">
+      <div class="card-body p-4">
+        <div class="admin-page-header">
+          <h1 class="h3 mb-3">{% if done %}Доступ разрешён{% else %}Доступ к документам 1С{% endif %}</h1>
+        </div>
+        <p>Сотрудник: <strong>{{ display_name }}</strong></p>
+        {% if message %}<div class="alert alert-warning" role="alert">{{ message }}</div>{% endif %}
+        {% if done %}
+          <p>Личность подтверждена только для этого чата.</p>
+          <p>Вернитесь в исходный чат ChatGPT и напишите «Готово». Ровик проверит подтверждение, после чего можно согласовать и подготовить документы от вашего имени.</p>
+          <p class="text-muted mb-0">Подтверждение не создало документов в 1С.</p>
+        {% elif not message %}
+          <p>Разрешите Ровику работать от вашего имени в этом чате ChatGPT. Документы создаются без проведения, с вашим авторством в 1С.</p>
+          <p class="text-muted mb-4">Состав документов и новые карточки номенклатуры вы согласуете в чате. Для нового чата потребуется отдельное подтверждение.</p>
+          <form method="post" class="admin-actions d-flex gap-2 flex-wrap">
+            {% csrf_token %}
+            <input type="hidden" name="account_binding" value="{{ account_binding }}">
+            <button class="btn btn-primary" type="submit">Разрешить доступ</button>
+          </form>
+          <p class="small text-muted mt-3 mb-0">Если указано чужое имя, сначала войдите в Service2 под своей учётной записью.</p>
+        {% endif %}
+      </div>
+    </section>
+  </main>
+</div>
 {% endblock %}

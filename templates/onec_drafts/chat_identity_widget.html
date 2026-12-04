@@ -1,15 +1,198 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:20px;color:var(--text-primary,#17202b);background:var(--background-primary,#fff)}button{border:0;border-radius:8px;padding:10px 16px;background:#1864ab;color:white;font:inherit;cursor:pointer}button:disabled{opacity:.6}p{margin:0 0 12px}</style></head>
-<body><p id="status">Подтвердите сотрудника для этого чата.</p><button id="confirm" type="button">Подтвердить личность</button>
-<script>
-const statusNode=document.getElementById('status'), button=document.getElementById('confirm');
-let result={}, metadata={}, pending=false;
-function render(value){result=value||{};const ok=result.status==='confirmed';statusNode.textContent=ok?'Сотрудник: '+result.employee_name:'Подтвердите сотрудника для этого чата.';button.hidden=ok;}
-function update(){metadata=window.openai?.toolResponseMetadata||{};render(window.openai?.toolOutput);}
-window.addEventListener('openai:set_globals', update);
-button.addEventListener('click',async()=>{const href=metadata.confirmation_url;if(!href)return;try{await window.openai.openExternal({href});}catch{statusNode.textContent='Не удалось открыть приложение. Попробуйте нажать ещё раз.';}});
-async function refresh(){if(pending||result.status==='confirmed'||!window.openai?.callTool)return;pending=true;try{const value=await window.openai.callTool('get_chat_identity',{});metadata=value._meta||{};render(value.structuredContent);}catch{statusNode.textContent='Вернулись из приложения? Попросите Ровика проверить подтверждение.';}finally{pending=false;}}
-window.addEventListener('focus',refresh);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
-update();
-</script></body></html>
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    :root { color-scheme: light dark; --fg: #17202b; --muted: #64748b; --line: #dbe3ed; }
+    @media (prefers-color-scheme: dark) { :root { --fg: #f1f5f9; --muted: #aab8ca; --line: #354359; } }
+    :root[data-theme="dark"] { --fg: #f1f5f9; --muted: #aab8ca; --line: #354359; }
+    :root[data-theme="light"] { --fg: #17202b; --muted: #64748b; --line: #dbe3ed; }
+    body { margin: 0; padding: 4px; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: transparent; }
+    main { border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; }
+    h2 { font-size: 16px; margin: 0 0 6px; }
+    p { margin: 0 0 12px; overflow-wrap: anywhere; }
+    #hint { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+    a { display: inline-block; border-radius: 10px; padding: 10px 16px; background: #0866eb; color: #fff; text-decoration: none; font-weight: 600; }
+    a:focus-visible { outline: 3px solid #75b4ff; outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    a[aria-disabled="true"] { opacity: .6; pointer-events: none; }
+  </style>
+</head>
+<body data-confirmation-origin="{{ confirmation_origin }}">
+  <main>
+    <h2>Доступ к документам 1С</h2>
+    <p id="status" role="status" aria-live="polite">Проверяем подтверждение сотрудника…</p>
+    <a id="open-service" target="_blank" rel="noopener noreferrer" hidden>Открыть Service2</a>
+    <p id="hint">Подтверждение действует только для этого чата.</p>
+  </main>
+  <script>
+    const statusNode = document.getElementById('status');
+    const link = document.getElementById('open-service');
+    const hint = document.getElementById('hint');
+    let result = {}, pending = false, opened = false, restored = false, lastOutput, hasFreshStatus = false;
+    const protocolVersion = '2026-01-26';
+    const requests = new Map();
+    let hostOrigin, hostCapabilities = {}, nextId = 1, usePlainLink = false;
+
+    function send(packet, origin = hostOrigin) {
+      // Initial discovery can have an opaque sandbox parent. It contains no identity data.
+      window.parent.postMessage({jsonrpc: '2.0', ...packet}, origin && origin !== 'null' ? origin : '*');
+    }
+    function requestHost(method, params) {
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          requests.delete(id);
+          reject(new Error('Host did not respond'));
+        }, 8000);
+        requests.set(id, response => {
+          clearTimeout(timer);
+          if (response.error || response.result?.isError) reject(new Error('Host request failed'));
+          else resolve(response.result);
+        });
+        send({id, method, params});
+      });
+    }
+    function onHostMessage(event) {
+      const message = event.data;
+      if (event.source !== window.parent || message?.jsonrpc !== '2.0') return;
+      if (hostOrigin !== undefined && event.origin !== hostOrigin) return;
+      if (message.method === 'ping' && ['number', 'string'].includes(typeof message.id)) {
+        send({id: message.id, result: {}}, event.origin);
+        return;
+      }
+      if (hostOrigin === undefined) {
+        if (message.id !== 0 || message.method || message.result?.protocolVersion !== protocolVersion) return;
+        hostOrigin = event.origin;
+        hostCapabilities = message.result.hostCapabilities || {};
+        setTheme(message.result.hostContext?.theme);
+        send({method: 'ui/notifications/initialized', params: {}});
+        return;
+      }
+      if (message.method === 'ui/notifications/tool-result' && message.id === undefined) {
+        if (!hasFreshStatus) render(message.params, message.params?._meta || {});
+      } else if (message.method === 'ui/notifications/host-context-changed') {
+        setTheme(message.params?.theme);
+      } else if (message.method === 'ui/resource-teardown' && message.id !== undefined) {
+        send({id: message.id, result: {}});
+      } else if (!message.method && requests.has(message.id)) {
+        const finish = requests.get(message.id);
+        requests.delete(message.id);
+        finish(message);
+      }
+    }
+    function setTheme(theme) {
+      if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+    }
+
+    function allowedLink(value) {
+      try {
+        const url = new URL(value);
+        return url.origin === document.body.dataset.confirmationOrigin
+          && url.pathname.startsWith('/onec/drafts/identity/')
+          && !url.username && !url.password ? url.href : '';
+      } catch { return ''; }
+    }
+    function remember(value) {
+      opened = value;
+      try { window.openai?.setWidgetState?.({ opened: value }); } catch { /* Optional host state. */ }
+    }
+    function unpack(value) {
+      const envelope = value?.call_tool_result || value?.mcp_tool_result || value;
+      return envelope?.structuredContent || envelope || {};
+    }
+    function render(value, metadata = {}) {
+      result = unpack(value);
+      if (result.status === 'confirmed' && typeof result.employee_name === 'string') {
+        statusNode.textContent = 'Сотрудник: ' + result.employee_name;
+        hint.textContent = 'Доступ подтверждён. Можно продолжать работу в чате.';
+        link.hidden = true;
+        link.removeAttribute('href');
+        remember(false);
+        return;
+      }
+      const href = allowedLink(result.confirmation_url || metadata.confirmation_url
+        || metadata.call_tool_result?._meta?.confirmation_url || metadata.mcp_tool_result?._meta?.confirmation_url);
+      const required = ['confirmation_required', 'identity_required'].includes(result.status);
+      link.hidden = !required || !href;
+      if (required && href) {
+        link.href = href;
+        statusNode.textContent = 'Подтвердите сотрудника для этого чата.';
+        hint.textContent = window.openai?.openExternal
+          ? 'Проверьте имя в Service2 и нажмите «Разрешить доступ». Затем вернёмся в этот чат.'
+          : 'После «Разрешить доступ» вернитесь в этот чат и напишите «Готово».';
+      } else {
+        link.removeAttribute('href');
+        statusNode.textContent = 'Не удалось проверить подтверждение.';
+        hint.textContent = 'Попросите Ровика повторить проверку в этом чате.';
+      }
+    }
+    function update() {
+      const api = window.openai;
+      setTheme(api?.theme);
+      if (api?.toolOutput && api.toolOutput !== lastOutput) {
+        lastOutput = api.toolOutput;
+        if (!hasFreshStatus) render(api.toolOutput, api.toolResponseMetadata || {});
+      }
+      if (!restored && api) {
+        restored = true;
+        if (api.widgetState?.opened && result.status !== 'confirmed') {
+          opened = true;
+          void refresh();
+        }
+      }
+    }
+    async function refresh() {
+      if (!opened || pending || result.status === 'confirmed') return;
+      if (!hostCapabilities.serverTools && !window.openai?.callTool) {
+        hint.textContent = 'Вернувшись в чат, напишите «Готово», чтобы Ровик проверил подтверждение.';
+        return;
+      }
+      pending = true;
+      link.setAttribute('aria-disabled', 'true');
+      try {
+        const value = hostCapabilities.serverTools
+          ? await requestHost('tools/call', {name: 'get_chat_identity', arguments: {}})
+          : await window.openai.callTool('get_chat_identity', {});
+        if (['confirmed', 'confirmation_required', 'identity_required'].includes(unpack(value).status)) hasFreshStatus = true;
+        render(value, value?._meta || {});
+      } catch {
+        hint.textContent = 'Не удалось проверить ответ. Напишите в чате «Готово».';
+      } finally {
+        pending = false;
+        link.removeAttribute('aria-disabled');
+      }
+    }
+    link.addEventListener('click', async event => {
+      if (pending || link.hidden) { event.preventDefault(); return; }
+      const href = allowedLink(link.href);
+      if (!href) { event.preventDefault(); return; }
+      remember(true);
+      const nativeOpen = window.openai?.openExternal;
+      const standardOpen = hostCapabilities.openLinks && hostOrigin !== 'null';
+      if (usePlainLink || (!nativeOpen && !standardOpen)) return;
+      event.preventDefault();
+      try {
+        // The host appends its own return URL. Never infer it from session metadata.
+        if (nativeOpen) await window.openai.openExternal({ href });
+        else await requestHost('ui/open-link', {url: href});
+      } catch {
+        remember(false);
+        usePlainLink = true;
+        hint.textContent = 'Не удалось открыть Service2. Нажмите ссылку ещё раз и после подтверждения вернитесь в чат.';
+      }
+    });
+    window.addEventListener('openai:set_globals', update);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+    if (window.parent && window.parent !== window) {
+      window.addEventListener('message', onHostMessage);
+      send({id: 0, method: 'ui/initialize', params: {
+        protocolVersion, appInfo: {name: 'rovik-chat-identity', version: '3.0'}, appCapabilities: {},
+      }});
+    }
+    update();
+  </script>
+</body>
+</html>

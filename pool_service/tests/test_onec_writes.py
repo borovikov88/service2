@@ -3,6 +3,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone as dt_timezone
+from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -20,24 +21,32 @@ from pool_service.onec_draft_models import OneCWriteFence
 from pool_service.staff_call_models import StaffAccount
 from pool_service.services import onec_draft_requests as drafts
 from pool_service.services import onec_write_requests as writes
-from pool_service.services.onec_write_connection import AccessDenied, ITEMS, SUPPLIER_ITEMS, UNITS, WriteError, employee_config
+from pool_service.services.onec_write_connection import AccessDenied, FreshWriter, ITEMS, SUPPLIER_ITEMS, UNITS, WriteError, employee_config
 from pool_service.services.onec_write_documents import ORDER
+from pool_service.services.onec_write_validation import validate_links
 
 
 ORG, SUPPLIER = "Catalog_Организации", "Catalog_Контрагенты"
 WAREHOUSE = "Document_ПеремещениеЗапасов"
 LOCATIONS = "Catalog_СтруктурныеЕдиницы"
+VAT_RATES = "Catalog_СтавкиНДС"
+CURRENCY = "Catalog_Валюты"
+TRADE_INPUT = {"currency": "RUB", "tax": {"price_includes_vat": True, "default_rate": "Без НДС"}}
+ORDER_STOCK_ROW = ORDER + "_Запасы_RowType"
 BASE = "https://fresh.example/db/odata/standard.odata/"
 G, S, B, D, N = "Edm.Guid", "Edm.String", "Edm.Boolean", "Edm.DateTime", "Edm.Decimal"
 CAT = {"Ref_Key": G, "Description": S, "DeletionMark": B}
 DOC = {"Ref_Key": G, "Number": S, "Posted": B, "Date": D, "DeletionMark": B, "Организация_Key": G,
        "Комментарий": S}
 SCHEMA = {
-    ITEMS: {**CAT, "Code": S, "Артикул": S, "НаименованиеПолное": S, "ТипНоменклатуры": S,
+    ITEMS: {**CAT, "Code": S, "Артикул": S, "НаименованиеПолное": S, "ТипНоменклатуры": S, "ВидСтавкиНДС": S,
             "ЕдиницаИзмерения_Key": G, "IsFolder": B, "Parent_Key": G},
-    UNITS: CAT, ORG: {**CAT, "ИНН": S, "КПП": S}, SUPPLIER: CAT,
+    UNITS: CAT, ORG: {**CAT, "ИНН": S, "КПП": S, "НДСВключатьВСтоимость": B},
+    SUPPLIER: {**CAT, "ВестиРасчетыПоДоговорам": B},
+    VAT_RATES: {**CAT, "Ставка": N, "Расчетная": B, "НеОблагается": B, "ВидСтавкиНДС": S}, CURRENCY: {**CAT, "Code": S},
     ORDER: {**DOC, "Контрагент_Key": G, "НомерВходящегоДокумента": S, "ДатаВходящегоДокумента": D,
-            "Запасы": "Collection(StandardODATA.Rows)", "СуммаДокумента": N},
+            "Запасы": f"Collection(StandardODATA.{ORDER_STOCK_ROW})", "СуммаДокумента": N, "СуммаВключаетНДС": B, "НДСВключатьВСтоимость": B, "НалогообложениеНДС": S,
+            "ВидОперации": S, "ВалютаДокумента_Key": G, "Курс": N, "Кратность": "Edm.Int64"},
     WAREHOUSE: {**DOC, "СтруктурнаяЕдиница_Key": G, "СтруктурнаяЕдиницаПолучатель_Key": G, "Запасы": "Collection(StandardODATA.Rows)"}, LOCATIONS: CAT,
     SUPPLIER_ITEMS: {**CAT, "IsFolder": B, "Артикул": S, "ВладелецНоменклатуры_Key": G, "КоличествоБазовойЕдиницыИзмерения": N, "Характеристика_Key": G, "Номенклатура_Key": G, "Недействителен": B},
 }
@@ -48,9 +57,10 @@ LINE = {"LineNumber": "Edm.Int64", "Номенклатура_Key": G, "Коли�
 def xml_schema():
     schema = ET.Element("Schema", xmlns="http://schemas.microsoft.com/ado/2009/11/edm", Namespace="StandardODATA")
     container = ET.SubElement(schema, "EntityContainer", Name="Container")
-    for name, fields in {**SCHEMA, "Rows": LINE}.items():
-        node = ET.SubElement(schema, "ComplexType" if name == "Rows" else "EntityType", Name=name)
-        if name != "Rows":
+    row_types = {"Rows": LINE, ORDER_STOCK_ROW: {**LINE, "СтавкаНДС_Key": G, "СуммаНДС": N}}
+    for name, fields in {**SCHEMA, **row_types}.items():
+        node = ET.SubElement(schema, "ComplexType" if name in row_types else "EntityType", Name=name)
+        if name not in row_types:
             ET.SubElement(container, "EntitySet", Name=name, EntityType="StandardODATA." + name)
         for key, value in fields.items():
             ET.SubElement(node, "Property", Name=key, Type=value)
@@ -78,11 +88,15 @@ class FreshEndpoint:
         self.drop_write = False
         self.assigned_key = False
         self.location_only = False
-        self.organ = self.seed(ORG, Description="Организация")
-        self.supplier = self.seed(SUPPLIER, Description="Поставщик")
+        self.organ = self.seed(ORG, Description="Организация", НДСВключатьВСтоимость=True)
+        self.supplier = self.seed(SUPPLIER, Description="Поставщик", ВестиРасчетыПоДоговорам=False)
         self.unit = self.seed(UNITS, Description="шт")
+        self.currency = self.seed(CURRENCY, Code="643", Description="Рубль")
+        self.no_vat = self.seed(VAT_RATES, Description="Без НДС", Ставка="0", Расчетная=False, НеОблагается=True, ВидСтавкиНДС="БезНДС")
 
     def seed(self, entity, **data):
+        if entity == ITEMS:
+            data = {"ТипНоменклатуры": "Запас", "ВидСтавкиНДС": "Общая", "ЕдиницаИзмерения_Key": self.unit, **data}
         obj = {"Ref_Key": str(uuid4()), "DeletionMark": False, **({"Description": "Пример"} if entity.startswith("Catalog_") else {}), **data}
         self.objects[entity].append(obj)
         return obj["Ref_Key"]
@@ -109,6 +123,9 @@ class FreshEndpoint:
             rows = self.objects[path]
             for field, value in re.findall(r"(\w+) eq (?:guid|datetime)?'((?:''|[^'])*)'", qs["$filter"][0]):
                 rows = [r for r in rows if str(r.get(field, "")).casefold() == value.replace("''", "'").casefold()]
+            for field, literal in re.findall(r"(\w+) eq (true|false|[0-9]+(?:\.[0-9]+)?)(?: |$)", qs["$filter"][0]):
+                value = {"true": True, "false": False}.get(literal, literal)
+                rows = [r for r in rows if (r.get(field) is value if type(value) is bool else Decimal(str(r.get(field, -1))) == Decimal(value))]
             return Response(json.dumps({"value": rows[:2]}).encode())
         assert method == "POST"
         body = json.loads(req.data)
@@ -168,7 +185,7 @@ class OneCWriteTests(TestCase):
         return row, ticket
 
     def cards(self, *articles):
-        return {"items": [{"name": "Пример " + sku, "unit": "шт", "article": sku} for sku in articles]}
+        return {"items": [{"name": "Пример " + sku, "unit": "шт", "vat_category": "Общая", "article": sku} for sku in articles]}
 
     def commit(self, ticket, kind="nomenclature"):
         res = self.call("create_1c_" + kind, ticket=ticket)["result"]
@@ -279,7 +296,7 @@ class OneCWriteTests(TestCase):
 
     def test_supplier_order_uses_same_connection_and_is_read_back_unposted(self):
         self.fresh.seed(ITEMS, Code="001", Артикул="0001", IsFolder=False, ЕдиницаИзмерения_Key=self.fresh.unit)
-        args = {"document_type": "Заказ поставщику", "organization": "Организация", "counterparty": "Поставщик",
+        args = {**TRADE_INPUT, "document_type": "Заказ поставщику", "organization": "Организация", "counterparty": "Поставщик",
                 "source_date": "2026-01-02", "source_number": "DEMO", "lines": [
                 {"article": "0001", "item": "Пример", "unit": "шт", "quantity": "2", "price": "20.01"}]}
         _, ticket = self.prepare("document", args)
@@ -315,8 +332,8 @@ class OneCWriteTests(TestCase):
     @override_settings(ONEC_FINANCE_TIME_ZONE="Asia/Barnaul")
     def test_implicit_document_date_is_reviewed_and_checked_in_the_accounting_zone(self):
         self.fresh.seed(ITEMS, Артикул="T", Code="01", IsFolder=False, ЕдиницаИзмерения_Key=self.fresh.unit)
-        request = {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
-                   "lines": [{"item": "Пример", "article": "T", "quantity": "1"}]}
+        request = {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
+                   "lines": [{"item": "Пример", "article": "T", "quantity": "1", "price": "1"}]}
         row, ticket = self.prepare("document", request, approve=False)
         row.submitted_at = datetime(2026, 2, 2, 18, 2, tzinfo=dt_timezone.utc)
         row.save(update_fields=["submitted_at"])
@@ -338,7 +355,7 @@ class OneCWriteTests(TestCase):
     def test_partial_supplier_prices_require_an_explicit_value_for_every_line(self):
         self.fresh.seed(ITEMS, Артикул="T", Code="01", IsFolder=False, ЕдиницаИзмерения_Key=self.fresh.unit)
         line = {"item": "Пример", "article": "T", "quantity": "2"}
-        request = {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
+        request = {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
                    "lines": [{**line, "price": "3.50"}, line]}
         row, ticket = self.prepare("document", request, approve=False)
         self.assertIn("цену каждой позиции", writes.review_plan(row, {})["message"])
@@ -351,7 +368,7 @@ class OneCWriteTests(TestCase):
 
     def test_typed_tables_validate_columns_and_protected_properties(self):
         item = self.fresh.seed(ITEMS, Артикул="T-17", Code="017", IsFolder=False, ЕдиницаИзмерения_Key=self.fresh.unit)
-        args = {"document_type": ORDER, "fields": {"Организация_Key": self.fresh.organ, "Контрагент_Key": self.fresh.supplier},
+        args = {**TRADE_INPUT, "document_type": ORDER, "fields": {"Организация_Key": self.fresh.organ, "Контрагент_Key": self.fresh.supplier},
                 "tables": {"Запасы": [{"Номенклатура_Key": item, "Количество": "1.25", "Цена": "9.99"}]}}
         _, ticket = self.prepare("document", args)
         receipt = self.commit(ticket, "document")["results"][0]
@@ -368,7 +385,7 @@ class OneCWriteTests(TestCase):
         self.assertEqual(len(self.fresh.posts), 1)
 
     def test_missing_product_and_other_organization_cannot_be_written(self):
-        args = {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
+        args = {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
                 "lines": [{"item": "Пример", "article": "missing", "quantity": "2"}]}
         row, ticket = self.prepare("document", args, approve=False)
         self.assertTrue(writes.review_plan(row, {})["message"])
@@ -377,10 +394,65 @@ class OneCWriteTests(TestCase):
         self.assertTrue(writes.review_plan(other, {})["message"])
         self.assertFalse(self.fresh.posts)
 
+    def test_supplier_order_stock_vat_rate_is_checked_in_the_published_catalog(self):
+        item = self.fresh.seed(ITEMS, IsFolder=False)
+        rate = self.fresh.seed(VAT_RATES, Description="Тестовая ставка", Ставка="10", Расчетная=False, НеОблагается=False, ВидСтавкиНДС="Пониженная")
+        deleted = self.fresh.seed(VAT_RATES, DeletionMark=True)
+        line = {"Номенклатура_Key": item, "Количество": "1", "Цена": "110", "СуммаНДС": "10.00"}
+        args = {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик"}
+        args["tax"] = {"price_includes_vat": True}
+        for invalid in (deleted, item):
+            with self.subTest(invalid=invalid):
+                args["tables"] = {"Запасы": [{**line, "СтавкаНДС_Key": invalid}]}
+                row, _ = self.prepare("document", args, approve=False)
+                self.assertTrue(writes.review_plan(row, {})["message"])
+        self.assertFalse(self.fresh.posts)
+        args["tables"] = {"Запасы": [{**line, "СтавкаНДС_Key": rate}]}
+        _, ticket = self.prepare("document", args)
+        receipt = self.commit(ticket, "document")["results"][0]
+        self.assertEqual((receipt["status"], receipt["posted"]), ("created", False))
+        stock = self.fresh.objects[ORDER][0]["Запасы"][0]
+        self.assertEqual(stock["СтавкаНДС_Key"], rate)
+        self.assertEqual(Decimal(stock["СуммаНДС"]), Decimal("10.00"))
+
+    def test_order_stock_vat_fallback_is_scoped_and_respects_declared_associations(self):
+        writer = FreshWriter(employee_config(self.user.pk, self.org.pk))
+        writer.edm_aliases["Fresh"] = "StandardODATA"
+        types = {"СтавкаНДС_Key": G}
+        values = {"СтавкаНДС_Key": self.fresh.seed(VAT_RATES)}
+        with self.assertRaisesRegex(WriteError, "Нельзя однозначно проверить"):
+            validate_links(writer, f"StandardODATA.{WAREHOUSE}_Запасы_RowType", types, values)
+
+        association = ("StandardODATA.StockVatRate", "Rate")
+        writer.edm_navigations[(f"StandardODATA.{ORDER}_Запасы", "СтавкаНДС")] = association
+        with self.assertRaisesRegex(WriteError, "Нельзя однозначно проверить"):
+            validate_links(writer, f"Fresh.{ORDER_STOCK_ROW}", types, values)
+        writer.edm_ends[association] = f"StandardODATA.{VAT_RATES}"
+        validate_links(writer, f"Fresh.{ORDER_STOCK_ROW}", types, values)
+        writer.edm_navigations[(f"StandardODATA.{WAREHOUSE}_Запасы_RowType", "СтавкаНДС")] = association
+        with self.assertRaisesRegex(WriteError, "Нельзя однозначно проверить"):
+            validate_links(writer, f"Fresh.{WAREHOUSE}_Запасы_RowType", types, values)
+
+    def test_order_stock_vat_requires_one_published_set_of_the_rate_type(self):
+        writer = FreshWriter(employee_config(self.user.pk, self.org.pk))
+        owner = f"StandardODATA.{ORDER_STOCK_ROW}"
+        types = {"СтавкаНДС_Key": G}
+        rate = self.fresh.seed(VAT_RATES)
+        item = self.fresh.seed(ITEMS, IsFolder=False)
+        self.fresh.objects[VAT_RATES].append(self.fresh.objects[ITEMS][-1])
+        catalog = writer.entities.pop(VAT_RATES)
+        writer.entities[VAT_RATES] = writer.entities[ITEMS]
+        with self.assertRaisesRegex(WriteError, "Нельзя однозначно проверить"):
+            validate_links(writer, owner, types, {"СтавкаНДС_Key": item})
+        writer.entities[VAT_RATES] = catalog
+        writer.entities["Catalog_КопияСтавок"] = catalog
+        with self.assertRaisesRegex(WriteError, "Нельзя однозначно проверить"):
+            validate_links(writer, owner, types, {"СтавкаНДС_Key": rate})
+
     def test_typed_stock_rows_require_live_active_items_and_required_warehouse_fields(self):
         item = self.fresh.seed(ITEMS, Description="Старый", IsFolder=False, DeletionMark=True)
         for key in [str(uuid4()), item, self.fresh.supplier]:
-            args = {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
+            args = {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
                     "tables": {"Запасы": [{"Номенклатура_Key": key, "Количество": "1"}]}}
             row, _ = self.prepare("document", args, approve=False)
             self.assertTrue(writes.review_plan(row, {})["message"])
@@ -394,7 +466,7 @@ class OneCWriteTests(TestCase):
         self.fresh.seed(SUPPLIER_ITEMS, Артикул="A", Номенклатура_Key=second, ВладелецНоменклатуры_Key=self.fresh.supplier,
                         КоличествоБазовойЕдиницыИзмерения="1", Характеристика_Key="00000000-0000-0000-0000-000000000000",
                         IsFolder=False, Недействителен=False)
-        row, _ = self.prepare("document", {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
+        row, _ = self.prepare("document", {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
                     "lines": [{"item": "Пример", "article": "A", "quantity": "1"}]}, approve=False)
         self.assertIn("разные товары", writes.review_plan(row, {})["message"])
         self.assertFalse(self.fresh.posts)
@@ -402,8 +474,8 @@ class OneCWriteTests(TestCase):
     def test_private_review_selects_and_freezes_a_real_catalog_record(self):
         keys = [self.fresh.seed(ITEMS, Артикул=sku, Code=sku, Description="Средство " + sku, IsFolder=False,
                                ЕдиницаИзмерения_Key=self.fresh.unit) for sku in ("20л", "30л")]
-        row, ticket = self.prepare("document", {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
-                    "lines": [{"item": "Средство", "quantity": "10"}]}, approve=False)
+        row, ticket = self.prepare("document", {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
+                    "lines": [{"item": "Средство", "quantity": "10", "price": "1"}]}, approve=False)
         page = reverse("onec_drafts_detail", args=[row.pk])
         self.assertContains(self.client.get(page), "Средство 20л")
         selected = self.client.post(page, {"action": "preview", "line_1": keys[0]})
@@ -426,8 +498,8 @@ class OneCWriteTests(TestCase):
         self.assertTrue(OneCWriteFence.objects.get().mismatch)
 
     def test_same_unconfirmed_unnumbered_order_survives_new_user_ticket(self):
-        args = {"document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
-                "lines": [{"item": "Товар", "article": "T", "quantity": "1"}]}
+        args = {**TRADE_INPUT, "document_type": ORDER, "organization": "Организация", "counterparty": "Поставщик",
+                "lines": [{"item": "Товар", "article": "T", "quantity": "1", "price": "1"}]}
         self.fresh.seed(ITEMS, Артикул="T", Code="01", IsFolder=False, ЕдиницаИзмерения_Key=self.fresh.unit)
         row, ticket = self.prepare("document", args)
         self.fresh.lose_response = self.fresh.drop_write = True
@@ -441,7 +513,7 @@ class OneCWriteTests(TestCase):
 
     def test_card_approval_binds_unit_and_group_before_creating_the_batch(self):
         self.fresh.seed(ITEMS, IsFolder=True, Description="Группа")
-        _, ticket = self.prepare("nomenclature", {"name": "Товар", "article": "X-6", "unit": "шт", "group": "Группа"})
+        _, ticket = self.prepare("nomenclature", {"name": "Товар", "vat_category": "Общая", "article": "X-6", "unit": "шт", "group": "Группа"})
         self.fresh.objects[ITEMS][0]["Ref_Key"] = str(uuid4())
         self.assertEqual(self.commit(ticket)["results"][0]["status"], "unconfirmed")
         self.assertFalse(self.fresh.posts)

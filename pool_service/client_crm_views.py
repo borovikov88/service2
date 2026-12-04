@@ -539,7 +539,8 @@ def client_detail(request, client_id):
     max_phone_contacts = []
     if conversation_capability(request.user, "can_view_conversations", client.organization):
         client_conversations = list(Conversation.objects.filter(client=client, organization_id=client.organization_id,
-            connection__channel__organization_id=client.organization_id).select_related("connection__channel").order_by("-last_message_at")[:30])
+            connection__channel__organization_id=client.organization_id,
+            connection__channel__kind__in=CommunicationChannel.MESSAGE_KINDS).select_related("connection__channel").order_by("-last_message_at")[:30])
         if client_conversations:
             avito_phone_suggestions = suggested_phones(request.user, client, saved_phones)
         seen_connections = set()

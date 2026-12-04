@@ -5,7 +5,7 @@ from django.db import IntegrityError, transaction
 from django.urls import reverse
 from django.utils import timezone
 
-from pool_service.communication_models import CommunicationAccess, Conversation, ConversationMessage
+from pool_service.communication_models import CommunicationAccess, CommunicationChannel, Conversation, ConversationMessage
 from pool_service.models import Organization, OrganizationAccess
 from pool_service.services.notifications import notify_users
 
@@ -93,7 +93,9 @@ def optimize_message_image(attachment):
 
 
 @transaction.atomic
-def receive_message(*, connection, external_conversation_id, participant_name, body, external_message_id=None, participant_phone="", participant_external_id="", provider_context=None, occurred_at=None, intake_origin="live", historical=False):
+def receive_message(*, connection, external_conversation_id, participant_name, body, external_message_id=None,
+                    participant_phone="", participant_external_id="", provider_context=None, occurred_at=None,
+                    intake_origin="live", historical=False, website_page_url=None):
     from .services.crm_inbox import capture_source, initialize_source, source_scope
     if intake_origin not in {"live", "recovery", "history"}:
         raise ValueError("invalid_intake_origin")
@@ -158,6 +160,7 @@ def receive_message(*, connection, external_conversation_id, participant_name, b
                 external_id=external_message_id,
                 direction=ConversationMessage.DIRECTION_IN,
                 body=body,
+                website_page_url=website_page_url,
                 sender_name=participant_name,
                 delivery_status=ConversationMessage.DELIVERY_RECEIVED,
             )
@@ -183,7 +186,7 @@ def receive_message(*, connection, external_conversation_id, participant_name, b
             conversation.status = Conversation.STATUS_NEW
     conversation.save(update_fields=["participant_name", "participant_phone", "provider_phone", "last_message_at", "status", "updated_at"])
     capture_client(conversation, body=body, message_id=message.pk, create=not message.intake_historical)
-    if message.intake_historical:
+    if message.intake_historical or connection.channel.kind == CommunicationChannel.KIND_SITE_CALLBACK:
         return message, True
     if connection.channel.kind == "avito" and not provider_context:
         from .communication_enrichment import start_client_enrichment_worker

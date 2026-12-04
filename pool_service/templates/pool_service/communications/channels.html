@@ -46,7 +46,8 @@
             </div>
             <div class="text-muted mt-2">{{ provider.description }}</div>
           </div>
-          <a class="btn btn-primary" href="{% url 'communication_connection_create' provider.kind %}">
+          {% if provider.kind == 'website' %}<a class="btn btn-primary" href="{% url 'site_widget_new' %}?org_id={{ communication_org_id }}">Добавить консультанта</a>{% endif %}
+          <a class="btn {% if provider.kind == 'website' %}btn-outline-secondary{% else %}btn-primary{% endif %}" href="{% url 'communication_connection_create' provider.kind %}?org_id={{ communication_org_id }}">
             <i class="bi bi-plus-lg me-1"></i>Добавить подключение
           </a>
         </div>
@@ -79,14 +80,15 @@
             <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
               <div>
                 <div class="fw-semibold">{{ connection.name }}</div>
-                <div class="small text-muted mt-1">ID: {{ connection.external_id }}</div>
+                {% if provider.kind == 'website' %}<a class="btn btn-sm btn-outline-primary my-2" href="{% url 'site_widget_settings' connection.pk %}?org_id={{ communication_org_id }}">Настройки и установка консультанта</a>{% endif %}
+                {% if connection.settings.site_widget %}<div class="small text-muted">{{ connection.settings.site_widget.origin }}</div>{% else %}<div class="small text-muted mt-1">ID: {{ connection.external_id }}</div>{% endif %}
                 <div class="d-flex flex-wrap gap-2 mt-2">
                   <span class="badge {% if connection.is_active %}bg-success{% else %}bg-secondary{% endif %}">
                     {% if connection.is_active %}Активно{% else %}Отключено{% endif %}
                   </span>
-                  <span class="badge {% if connection.configuration_ready %}bg-primary{% else %}bg-warning text-dark{% endif %}">
+                  {% if connection.settings.site_widget %}<span class="badge bg-secondary">{% if connection.settings.site_widget.enabled %}Консультант включён{% else %}Консультант выключен{% endif %}</span>{% else %}<span class="badge {% if connection.configuration_ready %}bg-primary{% else %}bg-warning text-dark{% endif %}">
                     {% if connection.configuration_ready %}Учётные данные сохранены{% else %}Требует настройки{% endif %}
-                  </span>
+                  </span>{% endif %}
                   {% if provider.kind == 'avito' %}
                     {% if connection.avito_webhook_status == 'connected' %}
                       <span class="badge bg-success">Webhook подключён</span>
@@ -198,7 +200,8 @@
             <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
               <div>
                 <div class="fw-semibold">{{ connection.name }}</div>
-                <div class="small text-muted mt-1">ID: {{ connection.external_id }}</div>
+                {% if provider.kind == 'website' %}<a class="btn btn-sm btn-outline-primary my-2" href="{% url 'site_widget_settings' connection.pk %}?org_id={{ communication_org_id }}">Настройки и установка консультанта</a>{% endif %}
+                {% if connection.settings.site_widget %}<div class="small text-muted">{{ connection.settings.site_widget.origin }}</div>{% else %}<div class="small text-muted mt-1">ID: {{ connection.external_id }}</div>{% endif %}
                 <div class="mt-2 d-flex flex-wrap gap-2">
                   <span class="badge {% if connection.is_active %}bg-success{% else %}bg-secondary{% endif %}">
                     {% if connection.is_active %}Активно{% else %}Отключено{% endif %}
