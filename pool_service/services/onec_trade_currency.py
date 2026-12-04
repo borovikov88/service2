@@ -2,6 +2,7 @@
 import re
 
 from pool_service import onec_diagnostic as diagnostic
+from pool_service.finance_imports.odata_crm_orders import _currency_codes
 
 from .onec_write_connection import TransportFailure, WriteError, guid, reference_filter, text_filter
 
@@ -18,13 +19,7 @@ def _qualified(writer, name):
     return writer.edm_aliases.get(namespace, namespace) + "." + local
 
 
-def _from_contract(writer, contract):
-    """One fixed, bounded expansion; never accept an arbitrary path from chat.
-
-    Fresh may omit a standalone currency collection. The published UNF contract
-    still has a typed currency key. OData checks access to the expanded object;
-    an omitted/deferred currency or denied request is not proof of its identity.
-    """
+def _contract_schema(writer):
     schema = writer.schema(CONTRACT, CONTRACT_FIELDS)
     if schema.field_types["ВалютаРасчетов_Key"] != "Edm.Guid":
         raise WriteError("Ссылка валюты договора не соответствует ожидаемой схеме 1С.")
@@ -33,11 +28,42 @@ def _from_contract(writer, contract):
         target = writer.edm_ends.get((_qualified(writer, navigation[0]), navigation[1]))
         if not target or _qualified(writer, target) != "StandardODATA." + CURRENCY:
             raise WriteError("Вид валюты договора не соответствует ожидаемой схеме 1С.")
+
+
+def _configured_ruble(writer, contract, hint, key):
+    """Reuse the acknowledged source binding, not a live currency-card read.
+
+    The existing helper checks the source URL, exact organization set, explicit
+    RUB/GUID configuration and acknowledged coverage. Nothing comes from chat.
+    It does not establish the currency card's current DeletionMark or Code.
+    """
+    codes = _currency_codes(writer.config)
+    contract_key = guid(contract["ВалютаРасчетов_Key"])
+    if not codes or not (hint == "643" or key in codes or contract_key in codes):
+        return None
+    if codes.get(contract_key) != "RUB":
+        raise WriteError("Валюта договора отличается от подтверждённой рублёвой валюты подключения.")
+    _contract_schema(writer)
+    return {"Ref_Key": contract_key, "Code": "643", "Description": "RUB",
+            "verification_source": "configured_source_binding"}
+
+
+def _from_contract(writer, contract):
+    """One fixed, bounded expansion; never accept an arbitrary path from chat.
+
+    Fresh may omit a standalone currency collection. The published UNF contract
+    still has a typed currency key. OData checks access to the expanded object;
+    an omitted/deferred currency or denied request is not proof of its identity.
+    """
+    _contract_schema(writer)
     select = CONTRACT_FIELDS + ["ВалютаРасчетов/" + field for field in CURRENCY_FIELDS]
-    raw, _ = writer._call("GET", CONTRACT, query={
-        "$select": ",".join(select), "$expand": "ВалютаРасчетов",
-        "$filter": reference_filter("Ref_Key", contract["Ref_Key"]), "$top": "2",
-    })
+    try:
+        raw, _ = writer._call("GET", CONTRACT, query={
+            "$select": ",".join(select), "$expand": "ВалютаРасчетов",
+            "$filter": reference_filter("Ref_Key", contract["Ref_Key"]), "$top": "2",
+        })
+    except TransportFailure as error:
+        raise TransportFailure("Не удалось прочитать валюту договора через OData. " + str(error)) from None
     try:
         rows, more = diagnostic._payload_page(raw)
     except diagnostic.OneCDiagnosticError:
@@ -74,7 +100,7 @@ def resolve_currency(writer, body, intent, contract):
     else:
         if not contract:
             raise WriteError("Справочник валют не опубликован. Укажите проверенный договор либо настройте доступ OData к валютам.")
-        currency = _from_contract(writer, contract)
+        currency = _configured_ruble(writer, contract, hint, key) or _from_contract(writer, contract)
     code = currency.get("Code")
     label = currency.get("Description")
     if not isinstance(code, str) or not re.fullmatch(r"[0-9]{3}", code.strip()) or not isinstance(label, str) or not label.strip():
@@ -85,6 +111,7 @@ def resolve_currency(writer, body, intent, contract):
     if contract and guid(contract["ВалютаРасчетов_Key"]) != key:
         raise WriteError("Валюта договора отличается от валюты документа. Требуется отдельная сверка условий расчётов.")
     body["ВалютаДокумента_Key"] = key
-    # This proof lives only for this compilation and the current connection.
+    # This resolution lives only for this compilation and the current connection.
+    # A configured binding must not be represented as a live currency-card read.
     writer.resolved[(CURRENCY, key)] = label
     return currency

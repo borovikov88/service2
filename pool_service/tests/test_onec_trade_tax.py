@@ -10,7 +10,8 @@ from xml.etree import ElementTree as ET
 from django.test import SimpleTestCase, override_settings
 
 from pool_service.services.onec_draft_intent import document_intent, nomenclature_intent, InvalidIntent
-from pool_service.services.onec_write_connection import FreshWriter, WriteError
+from pool_service.services.onec_write_connection import AccessDenied, FreshWriter, TransportFailure, WriteError
+from pool_service.services.onec_trade_currency import resolve_currency
 from pool_service.services.onec_write_documents import document_payload, entity_for
 from pool_service.services.onec_write_requests import _item_payload, _same_value
 from pool_service.services.onec_trade_tax import TRADE, SALES, POLICY, require_complete_snapshot, seller_policy
@@ -389,3 +390,112 @@ class TradeTaxTests(SimpleTestCase):
             self.compile()
         self.args["fields"].update(Курс="95.12", Кратность=1)
         self.assertEqual(self.compile()["Курс"], "95.12")
+
+    def configured_ruble_scope(self, **overrides):
+        values = {"ONEC_ODATA_BASE_URL": BASE, "ONEC_ODATA_USERNAME": "test", "ONEC_ODATA_PASSWORD": "test",
+                  "ONEC_ODATA_ORGANIZATION_GUIDS": [self.fresh.organ],
+                  "ONEC_ODATA_PAYROLL_CURRENCY_CODE": "RUB", "ONEC_ODATA_PAYROLL_CURRENCY_GUID": self.fresh.currency,
+                  "ONEC_ODATA_PAYROLL_AUTO_COVERAGE_GUIDS": self.fresh.organ}
+        return override_settings(**{**values, **overrides})
+
+    def test_confirmed_source_ruble_works_without_currency_collection_or_expansion(self):
+        self.contract_currency_endpoint()
+        with self.configured_ruble_scope(), patch("pool_service.services.onec_trade_currency._from_contract",
+                side_effect=TransportFailure("1С ответила HTTP 400.")) as expansion:
+            for entity in sorted(TRADE):
+                args = deepcopy(self.args)
+                args["document_type"] = entity
+                args["fields"]["СтруктурнаяЕдиница_Key"] = self.stock
+                if entity in SALES:
+                    args["tax"].pop("default_rate")
+                with self.subTest(entity=entity):
+                    body = self.compile(args)
+                    self.assertEqual(body["ВалютаДокумента_Key"], self.fresh.currency)
+                    self.assertEqual((Decimal(body["Курс"]), body["Кратность"]), (1, 1))
+                    self.assertEqual(body["СуммаДокумента"], "122.00")
+                    self.assertFalse(body["Posted"])
+            contract = self.fresh.objects["Catalog_ДоговорыКонтрагентов"][0]
+            currency = resolve_currency(self.writer, {}, {"currency": "RUB"}, contract)
+            self.assertEqual(currency["verification_source"], "configured_source_binding")
+            self.assertNotIn("DeletionMark", currency)
+            expansion.assert_not_called()
+        self.assertFalse(self.fresh.posts)
+
+    def test_configured_ruble_requires_matching_source_scope_and_acknowledgement(self):
+        self.contract_currency_endpoint()
+        invalid = [{"ONEC_ODATA_BASE_URL": BASE.replace("example", "other-example")},
+                   {"ONEC_ODATA_ORGANIZATION_GUIDS": [str(uuid4())]},
+                   {"ONEC_ODATA_ORGANIZATION_GUIDS": [self.fresh.organ, str(uuid4())]},
+                   {"ONEC_ODATA_PAYROLL_AUTO_COVERAGE_GUIDS": ""},
+                   {"ONEC_ODATA_PAYROLL_AUTO_COVERAGE_GUIDS": str(uuid4())},
+                   {"ONEC_ODATA_PAYROLL_CURRENCY_CODE": "USD"},
+                   {"ONEC_ODATA_PAYROLL_CURRENCY_GUID": ""}]
+        for overrides in invalid:
+            with self.subTest(overrides=overrides), self.configured_ruble_scope(**overrides), patch(
+                    "pool_service.services.onec_trade_currency._from_contract", side_effect=WriteError("Нет live-подтверждения")):
+                with self.assertRaises(WriteError):
+                    self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_configured_ruble_rejects_contract_currency_intent_and_metadata_mismatches(self):
+        self.contract_currency_endpoint()
+        with self.configured_ruble_scope(ONEC_ODATA_PAYROLL_CURRENCY_GUID=str(uuid4())):
+            with self.assertRaisesRegex(WriteError, "подтверждённой рублёвой"):
+                self.compile()
+        with self.configured_ruble_scope():
+            for change in ({"currency": "840"}, {"currency": None, "key": str(uuid4())}):
+                args = deepcopy(self.args)
+                args["currency"] = change["currency"]
+                if change.get("key"):
+                    args.pop("currency")
+                    args["fields"]["ВалютаДокумента_Key"] = change["key"]
+                with self.subTest(change=change), self.assertRaisesRegex(WriteError, "Валюта договора"):
+                    self.compile(args)
+            self.writer.edm_ends[("StandardODATA.CurrencyLink", "Currency")] = "StandardODATA." + ITEMS
+            with self.assertRaisesRegex(WriteError, "Вид валюты"):
+                self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_configured_ruble_does_not_replace_contract_checks(self):
+        self.contract_currency_endpoint()
+        contract = self.fresh.objects["Catalog_ДоговорыКонтрагентов"][0]
+        with self.configured_ruble_scope():
+            for field, invalid in (("Owner", str(uuid4())), ("Организация_Key", str(uuid4())),
+                                   ("Недействителен", True), ("DeletionMark", True)):
+                original = contract[field]
+                contract[field] = invalid
+                with self.subTest(field=field), self.assertRaises(WriteError):
+                    self.compile()
+                contract[field] = original
+            self.args.pop("fields")
+            with self.assertRaisesRegex(WriteError, "Справочник валют не опубликован"):
+                self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_published_currency_failure_never_uses_configured_binding(self):
+        with self.configured_ruble_scope(), patch("pool_service.services.onec_trade_currency._configured_ruble") as binding:
+            self.fresh.objects[CURRENCY][0]["DeletionMark"] = True
+            with self.assertRaisesRegex(WriteError, "пометкой удаления"):
+                self.compile()
+            self.fresh.objects[CURRENCY][0]["DeletionMark"] = False
+            original_call = self.writer._call
+            def denied(method, path, **kwargs):
+                if path == CURRENCY:
+                    raise AccessDenied("1С отказала в доступе")
+                return original_call(method, path, **kwargs)
+            with patch.object(self.writer, "_call", side_effect=denied), self.assertRaises(AccessDenied):
+                self.compile()
+            binding.assert_not_called()
+        self.assertFalse(self.fresh.posts)
+
+    def test_currency_navigation_transport_error_names_the_failed_stage(self):
+        self.contract_currency_endpoint()
+        original_call = self.writer._call
+        def failed(method, path, **kwargs):
+            if "$expand" in kwargs.get("query", {}):
+                raise TransportFailure("1С ответила HTTP 400.")
+            return original_call(method, path, **kwargs)
+        with patch.object(self.writer, "_call", side_effect=failed), self.assertRaisesRegex(
+                TransportFailure, "валюту договора через OData.*HTTP 400"):
+            self.compile()
+        self.assertFalse(self.fresh.posts)
