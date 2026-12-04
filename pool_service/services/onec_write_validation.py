@@ -91,6 +91,11 @@ def _link_target(writer, owner_type, field):
         entities = [entity for entity, schema in writer.entities.items() if schema.entity_type == target_type]
         if len(entities) == 1:
             return entities[0]
+        if (not entities and field == "ВалютаДокумента_Key"
+                and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in TRADE}
+                and target_type == "StandardODATA.Catalog_Валюты"):
+            # checked_ref still requires live proof cached by resolve_currency.
+            return "Catalog_Валюты"
         return None
     return KNOWN_REFERENCES.get(field)
 

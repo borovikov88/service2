@@ -1,5 +1,6 @@
 """Financial boundary tests with synthetic metadata; never writes live 1C."""
 from copy import deepcopy
+import json
 from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import patch
@@ -283,3 +284,108 @@ class TradeTaxTests(SimpleTestCase):
         from pool_service.services.onec_trade_tax import money
         with self.assertRaises(WriteError):
             money(Decimal("1e30"))
+
+    def contract_currency_endpoint(self):
+        """Model Fresh's fixed expansion without publishing its currency set."""
+        contract_entity = "Catalog_ДоговорыКонтрагентов"
+        key = self.fresh.seed(contract_entity, Owner=self.fresh.supplier,
+            Owner_Type="StandardODATA.Catalog_Контрагенты", Организация_Key=self.fresh.organ,
+            ВалютаРасчетов_Key=self.fresh.currency, Недействителен=False)
+        self.args["fields"] = {"Договор_Key": key}
+        self.writer.entities.pop(CURRENCY)
+        for entity, navigation in [(contract_entity, "ВалютаРасчетов"), *[(entity, "ВалютаДокумента") for entity in TRADE]]:
+            self.writer.edm_navigations[("StandardODATA." + entity, navigation)] = ("StandardODATA.CurrencyLink", "Currency")
+        self.writer.edm_ends[("StandardODATA.CurrencyLink", "Currency")] = "StandardODATA." + CURRENCY
+        row = {**self.fresh.objects[contract_entity][0], "ВалютаРасчетов": deepcopy(self.fresh.objects[CURRENCY][0])}
+        payload = {"value": [row]}
+        original_call = self.writer._call
+        def call(method, path, *, query=None, body=None):
+            if query and "$expand" in query:
+                self.assertEqual((method, path), ("GET", contract_entity))
+                self.assertEqual(query["$expand"], "ВалютаРасчетов")
+                self.assertEqual(query["$top"], "2")
+                self.assertEqual(query["$filter"], "Ref_Key eq guid'" + key + "'")
+                self.assertNotIn("*", query["$select"])
+                return json.dumps(payload).encode(), None
+            return original_call(method, path, query=query, body=body)
+        mock = self.enterContext(patch.object(self.writer, "_call", side_effect=call))
+        return payload, mock
+
+    def test_contract_navigation_resolves_currency_for_all_trade_documents(self):
+        self.contract_currency_endpoint()
+        for entity in sorted(TRADE):
+            args = deepcopy(self.args)
+            args["document_type"] = entity
+            args["fields"]["СтруктурнаяЕдиница_Key"] = self.stock
+            if entity in SALES:
+                args["tax"].pop("default_rate")
+            with self.subTest(entity=entity):
+                body = self.compile(args)
+                self.assertEqual(body["ВалютаДокумента_Key"], self.fresh.currency)
+                self.assertEqual(Decimal(body["Курс"]), 1)
+                self.assertEqual(body["Кратность"], 1)
+                self.assertEqual(body["СуммаДокумента"], "122.00")
+                self.assertFalse(body["Posted"])
+        self.assertFalse(self.fresh.posts)
+
+    def test_currency_expansion_rejects_missing_deleted_mismatched_or_untyped_values(self):
+        payload, _ = self.contract_currency_endpoint()
+        original = deepcopy(payload["value"][0]["ВалютаРасчетов"])
+        invalid = [None, {"__deferred": {"uri": "https://untrusted.example/"}},
+                   {**original, "DeletionMark": True}, {**original, "DeletionMark": 0},
+                   {**original, "Ref_Key": str(uuid4())}, {**original, "Code": "840"},
+                   {**original, "Code": 643}, {**original, "Code": "unknown"},
+                   {**original, "Description": ""}, {k: v for k, v in original.items() if k != "Code"}]
+        for currency in invalid:
+            payload["value"][0]["ВалютаРасчетов"] = currency
+            with self.subTest(currency=currency), self.assertRaises(WriteError):
+                self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_currency_expansion_requires_exact_single_unchanged_contract(self):
+        payload, _ = self.contract_currency_endpoint()
+        original = deepcopy(payload["value"][0])
+        for field in ("Ref_Key", "Owner", "Организация_Key", "ВалютаРасчетов_Key"):
+            payload["value"] = [{**original, field: str(uuid4())}]
+            with self.subTest(field=field), self.assertRaises(WriteError):
+                self.compile()
+        for rows in ([], [original, original], [{**original, "Недействителен": True}], [{**original, "DeletionMark": True}]):
+            payload["value"] = rows
+            with self.subTest(rows=len(rows)), self.assertRaises(WriteError):
+                self.compile()
+        payload["value"] = [original]
+        payload["odata.nextLink"] = "https://untrusted.example/"
+        with self.assertRaises(WriteError):
+            self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_unpublished_currency_never_bypasses_contract_ownership_or_metadata(self):
+        _, call = self.contract_currency_endpoint()
+        contract = self.fresh.objects["Catalog_ДоговорыКонтрагентов"][0]
+        contract["Организация_Key"] = str(uuid4())
+        with self.assertRaisesRegex(WriteError, "Договор"):
+            self.compile()
+        self.assertFalse(any("$expand" in c.kwargs.get("query", {}) for c in call.call_args_list))
+        contract["Организация_Key"] = self.fresh.organ
+        self.writer.edm_ends[("StandardODATA.CurrencyLink", "Currency")] = "StandardODATA." + ITEMS
+        with self.assertRaisesRegex(WriteError, "Вид валюты"):
+            self.compile()
+        self.args.pop("fields")
+        with self.assertRaisesRegex(WriteError, "Справочник валют не опубликован"):
+            self.compile()
+
+    def test_contract_navigation_checks_explicit_currency_key_and_foreign_rates(self):
+        payload, _ = self.contract_currency_endpoint()
+        self.args.pop("currency")
+        self.args["fields"]["ВалютаДокумента_Key"] = self.fresh.currency
+        self.assertEqual(self.compile()["ВалютаДокумента_Key"], self.fresh.currency)
+        self.args["fields"]["ВалютаДокумента_Key"] = str(uuid4())
+        with self.assertRaisesRegex(WriteError, "Валюта договора"):
+            self.compile()
+        self.args["fields"].pop("ВалютаДокумента_Key")
+        self.args["currency"] = "840"
+        payload["value"][0]["ВалютаРасчетов"]["Code"] = "840"
+        with self.assertRaises(WriteError):
+            self.compile()
+        self.args["fields"].update(Курс="95.12", Кратность=1)
+        self.assertEqual(self.compile()["Курс"], "95.12")
