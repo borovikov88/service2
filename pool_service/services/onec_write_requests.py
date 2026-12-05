@@ -51,10 +51,12 @@ def review_plan(row, choices):
                 cards.append({"article": source["article"], "existing": guid(current["Ref_Key"]), "code": current["Code"]})
                 continue
             body = _item_payload(writer, source, str(uuid.uuid4()))
+            from .onec_nomenclature_enrichment import review_enrichment
+            enrichment = review_enrichment(row, writer, source)
             cards.append({"article": source["article"], "unit": source["unit"], "unit_ref": body["ЕдиницаИзмерения_Key"],
                           "group": source.get("group", ""), "group_ref": body.get("Parent_Key", ""),
                           "item_type": body["ТипНоменклатуры"], "vat_category": body["ВидСтавкиНДС"],
-                          "body_digest": _intent_digest(_canonical_body(body, source))})
+                          "body_digest": _intent_digest(_canonical_body(body, source)), **enrichment})
         return {"digest": _intent_digest(cards), "cards": cards, "message": ""}
     writer.choices = choices
     result = {"digest": "", "labels": [], "candidates": {}, "message": ""}
@@ -211,7 +213,9 @@ def _fence_key(writer, entity, identity):
 
 
 @transaction.atomic
-def _claim(row, token, key, authenticated=None, config=None, *, existing=False):
+def _claim(row, token, key, authenticated=None, config=None, *, existing=False, auxiliary=False):
+    if auxiliary != token.startswith("ncl:") or (auxiliary and row.kind != "nomenclature"):
+        raise drafts.DraftUnavailable
     if row.token_hash is None:
         _check_actor(authenticated, row)
     drafts._lock_staff(row.user_id, row.organization_id)
@@ -226,9 +230,11 @@ def _claim(row, token, key, authenticated=None, config=None, *, existing=False):
         return previous, False
     now = timezone.now()
     count = OneCWriteFence.objects.filter(request__user_id=row.user_id, request__organization_id=row.organization_id, is_existing=False,
-                                          reserved_at__gt=now - timedelta(hours=1)).count()
-    if not existing and count >= getattr(settings, "ONEC_MCP_WRITE_HOURLY_LIMIT", 10):
+                                          reserved_at__gt=now - timedelta(hours=1)).exclude(pk__startswith="ncl:").count()
+    if not auxiliary and not existing and count >= getattr(settings, "ONEC_MCP_WRITE_HOURLY_LIMIT", 10):
         raise WriteError("Достигнут часовой лимит записи объектов в 1С для сотрудника.")
+    if auxiliary and OneCWriteFence.objects.filter(request=row, pk__startswith="ncl:").count() >= 30:
+        raise WriteError("Достигнут лимит связанных категорий и фотографий этого запроса.")
     fence, new = OneCWriteFence.objects.get_or_create(pk=token, defaults={"request": row, "remote_key": key,
         "is_existing": existing, "verified_at": now if existing else None})
     return fence, new
@@ -414,6 +420,19 @@ def _run_one(row, writer, source, position, authenticated=None):
         body = _item_payload(writer, source, initial_key)
         if _intent_digest(_canonical_body(body, source)) != approved.get("body_digest"):
             raise WriteError("Единица измерения, группа или реквизиты карточки изменились после подтверждения.")
+        if approved.get("category") or approved.get("photo"):
+            # A card created by another operation must not acquire our new photo/category.
+            prior = OneCWriteFence.objects.filter(pk=_fence_key(writer, ITEMS, identity)).first()
+            current = writer.item(source["article"])
+            if current and (not prior or prior.request_id != row.pk):
+                if prior and (prior.mismatch or not prior.verified_at):
+                    raise WriteError("По этому артикулу есть непроверенная запись. Завершите исходный запрос.")
+                return {**_result(ITEMS, current, "exists"), "enrichment_status": "existing_item_unchanged"}
+            from .onec_nomenclature_enrichment import ensure_category, check_photo
+            check_photo(row, writer, source, approved)
+            category_key = ensure_category(row, writer, approved, authenticated)
+            if category_key:
+                body["КатегорияНоменклатуры_Key"] = category_key
     elif row.token_hash is None:
         entity, body = _document_snapshot(row, writer, authenticated)
         initial_key = body["Ref_Key"]
@@ -492,6 +511,7 @@ def _execute_approved(row, authenticated=None):
     items = row.intent.get("items", [row.intent])
     results = []
     for i, item in enumerate(items):
+        base_receipt = None
         try:
             if authenticated:
                 with transaction.atomic():
@@ -501,8 +521,16 @@ def _execute_approved(row, authenticated=None):
             if config != writer.config:
                 writer = FreshWriter(config)
             result = _run_one(row, writer, item, i, authenticated)
+            base_receipt = result
+            if row.kind == "nomenclature":
+                from .onec_nomenclature_enrichment import finish_photo
+                result = finish_photo(row, writer, item, row.card_plan[i], result, authenticated)
+                if row.card_plan[i].get("category") and result.get("enrichment_status") != "existing_item_unchanged":
+                    result["category"] = row.card_plan[i]["category"]["name"]
         except (WriteError, drafts.DraftUnavailable) as exc:
             result = {"status": "unconfirmed", "message": str(exc) or "Запрос больше не разрешён."}
+            if base_receipt:
+                result["created_item"] = base_receipt
             results.append({"position": i + 1, **result})
             break
         results.append({"position": i + 1, **result})
@@ -574,7 +602,13 @@ def prepare_chat_cards(authenticated, arguments):
         row.approved_plan = plan["digest"]
         row.approved_binding = binding_key(integration_config())
         row.save(update_fields=["card_plan", "approved_plan", "approved_binding"])
+    from .onec_nomenclature_enrichment import photo_previews
+    images = []
+    for photo in photo_previews(row, plan["cards"]):
+        images.extend([{"type": "text", "text": "Сохранённое фото для артикула " + photo["article"]},
+                       {"type": "image", "mimeType": "image/jpeg", "data": photo["data"]}])
     return {"request_id": str(row.pk), "confirmation_digest": _intent_digest([review_digest(row), plan["digest"]]),
+            "_image_content": images,
             "items": row.intent.get("items", [row.intent]), "resolved": plan["cards"],
             "message": "Покажите эти карточки сотруднику в чате и создавайте только после его явного согласия."}
 
