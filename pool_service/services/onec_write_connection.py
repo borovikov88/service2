@@ -317,7 +317,10 @@ class FreshWriter:
 
     def create(self, entity, body):
         from .onec_nomenclature_enrichment import CATEGORIES, FILES, CATEGORY_FIELDS, FILE_FIELDS
-        if entity in {CATEGORIES, FILES}:
+        from .onec_counterparties import PARTIES, validate_payload
+        if entity == PARTIES:
+            validate_payload(self, body)
+        elif entity in {CATEGORIES, FILES}:
             allowed = CATEGORY_FIELDS if entity == CATEGORIES else FILE_FIELDS
             if set(body) != {"Ref_Key", *allowed}:
                 raise WriteError("Недопустимый состав категории или файла товара.")
