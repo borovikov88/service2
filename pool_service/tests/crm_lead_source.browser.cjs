@@ -71,11 +71,21 @@ const {chromium} = require('playwright');
     const manualTitleForm=page.getByRole('button',{name:'Сохранить: Название',exact:true}).locator('xpath=ancestor::form');
     await manualTitleForm.getByLabel('Название',{exact:true}).fill('Synthetic manually titled inquiry');
     const titleSaved=page.waitForResponse(r=>new URL(r.url()).pathname===f.command && r.request().method()==='POST');
+    const titleRefreshed=page.waitForResponse(r=>new URL(r.url()).pathname===f.data && r.request().method()==='GET');
+    const titleActivity=page.waitForResponse(r=>new URL(r.url()).pathname===f.activity && r.request().method()==='GET');
     await manualTitleForm.getByRole('button',{name:'Сохранить: Название',exact:true}).click();
     const titleResponse=await titleSaved; assert.equal(titleResponse.status(),200);
     assert.deepEqual(titleResponse.request().postDataJSON().changes,{title:'Synthetic manually titled inquiry'});
+    const titleRefreshResponse=await titleRefreshed;
+    assert.equal(titleRefreshResponse.status(),200,'Title-save list refresh must succeed before fixture writes resume');
+    await titleRefreshResponse.finished();
+    const titleActivityResponse=await titleActivity;
+    assert.equal(titleActivityResponse.status(),200,'Title-save history refresh must finish before fixture writes resume');
+    await titleActivityResponse.finished();
     await page.waitForFunction(()=>document.querySelector('#lead-dialog-title')?.textContent==='Synthetic manually titled inquiry'
-      && document.querySelector('#lead-operations')?.textContent.trim()==='');
+      && document.querySelector('#lead-operations')?.textContent.trim()===''
+      && document.querySelector('#lead-list')?.getAttribute('aria-busy')==='false'
+      && document.querySelector('#lead-dialog .crm-activity-refresh')?.disabled===false);
     assert.equal(requests.filter(r=>r.path.includes('/analysis/')).length,0,'Card GET and save must not start/poll analysis');
     assert.deepEqual(errors,[]); console.log('Source metadata, generated/manual titles, protected saved content, audio, explicit suggestion/save, reload and mobile PASS');
   } finally {console.log('PHASE close'); await browser.close(); console.log('PHASE closed');}

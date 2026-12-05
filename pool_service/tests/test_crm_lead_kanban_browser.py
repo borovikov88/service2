@@ -135,6 +135,7 @@ class LeadSourceBrowserTests(InboxFixture, StaticLiveServerTestCase):
             fixture = dict(base=self.live_server_url, workspace=reverse('crm_live_leads') + '?org_id=' + str(self.org.pk),
                 leadId=lead.pk, messageLeadId=message_lead.pk, phone=call.phone_number, employee=self.employee.display_name, contactUrl=reverse("client_detail", args=[peer.pk]),
                 command=reverse('crm_live_lead_command'), data=reverse('crm_live_lead_data'), recording=reverse('communication_call_recording', args=[call.pk]),
+                activity=reverse('crm_lead_activity', args=[lead.pk]),
                 sessionCookie=self.client.cookies[settings.SESSION_COOKIE_NAME].value, sessionCookieName=settings.SESSION_COOKIE_NAME)
             code, output = _bounded_browser_process(
                 ['node', str(Path(__file__).with_name('crm_lead_source.browser.cjs'))], fixture)
