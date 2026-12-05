@@ -33,7 +33,11 @@ CHAT_WORKFLOW_INSTRUCTIONS = (
     "login or password, or reconnect the app to work around an MCP error. Only an explicit OAuth "
     "challenge or confirmation_required calls for its corresponding connection or chat-consent flow. "
     "If a write result is uncertain, reconcile the same MCP request; never create a replacement "
-    "document through another route."
+    "document through another route. For a missing Russian company or sole proprietor, use "
+    "request_counterparty with requisites from the supplied invoice/contract. Show all fields and "
+    "their source, ask for missing required facts, then use create_1c_counterparty only after explicit "
+    "approval in this chat. Never invent tax IDs, addresses or contact details. Reuse an existing "
+    "counterparty by INN/KPP. Use the returned document_counterparty when creating its order."
 )
 CHAT_BLOCKED_GUIDANCE = (
     "Этот ответ не запрашивает вход в веб-кабинет. Сообщите указанную причину в чате и устраните её "
@@ -66,6 +70,17 @@ CARD_FIELDS = {"name": _text(200), "unit": _text(100), "article": _text(200), "p
                "photo_url": {**_text(2000), "description": "Прямая публичная HTTPS-ссылка на фото именно этого артикула у производителя или поставщика. JPEG/PNG/WebP; не ссылка на страницу товара."},
                "vat_category": {"type": "string", "enum": ["Общая", "Пониженная", "Нулевая", "БезНДС"]}}
 CARD = _obj(CARD_FIELDS, ["name", "unit", "article", "vat_category"])
+COUNTERPARTY = _obj({
+    "name": _text(100), "full_name": _text(250),
+    "party_type": {"type": "string", "enum": ["ЮридическоеЛицо", "ИндивидуальныйПредприниматель"]},
+    "inn": {**_text(12), "description": "ИНН из источника: 10 цифр у организации, 12 у ИП."},
+    "kpp": {**_text(9), "description": "Обязателен для организации; у ИП не заполняется."},
+    "role": {"type": "string", "enum": ["Покупатель", "Поставщик", "ПокупательИПоставщик"]},
+    "legal_address": {**_text(500), "description": "Полный юридический адрес в РФ из источника. Не придумывать адрес или идентификаторы ФИАС."},
+    "person_name": {**_text(150), "description": "ФИО предпринимателя, обязательно только для ИП."},
+    "ogrn": _text(15), "phone": _text(80), "email": _text(254),
+    "source": {**_text(500), "description": "Документ/сообщение, из которого взяты реквизиты: название, номер и дата при наличии."},
+}, ["name", "full_name", "party_type", "inn", "role", "legal_address", "source"])
 TYPED_FIELDS = {"type": "object", "maxProperties": 80, "additionalProperties": {"type": ["string", "boolean", "integer"]}}
 SCHEMAS = {
     "document": _obj({"ticket": TICKET, "document_type": _text(100), "organization": _text(160),
@@ -118,6 +133,14 @@ def _connected_tools():
         tools.append({"name": "list_nomenclature_categories", "description": "Прочитать товарные категории 1С перед подбором категории нового товара. Без query — до 100 категорий, query сужает поиск по части названия. При truncated уточните query. Подберите категорию по назначению и типу товара; новая нужна только при отсутствии подходящей.",
             "inputSchema": _obj({"query": _text(100)}, []), "securitySchemes": [{"type": "oauth2", "scopes": [ONEC_DRAFTS.scope]}],
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}})
+        for name, description, schema, idempotent in (
+            ("request_counterparty", "Подготовить нового российского контрагента по реквизитам из счёта, договора или сообщения сотрудника. Проверяет ИНН/КПП и наличие карточки; не пишет в 1С. Обязательны короткое и полное название, тип, ИНН, роль, юридический адрес и источник; для юрлица — КПП, для ИП — ФИО. ОГРН, телефон и email заполните, если есть в источнике. Покажите все реквизиты, источник и найденную карточку сотруднику, затем получите явное согласие в этом чате. Недостающие сведения уточните, не выдумывайте. Расчёты новой карточки ведутся по документам и заказам без обязательного договора. Банковские счета и договоры этим инструментом не создаются.", COUNTERPARTY, False),
+            ("create_1c_counterparty", "Создать контрагента только после согласования показанных реквизитов в этом чате. Передайте request_id и confirmation_digest из request_counterparty без изменений. Существующую карточку не изменяет; повтор сверяет ту же запись. Используйте document_counterparty из результата для заказа.", confirm, True),
+        ):
+            tools.append({"name": name, "description": description, "inputSchema": schema,
+                "securitySchemes": [{"type": "oauth2", "scopes": [ONEC_DRAFTS.scope]}],
+                "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                                "idempotentHint": idempotent, "openWorldHint": True}})
     for tool in tools:
         tool.setdefault("_meta", {})["securitySchemes"] = tool["securitySchemes"]
         if tool["name"] != "get_chat_identity":
@@ -165,6 +188,13 @@ def _connected_call(request, tool, arguments, authenticated, metadata=None):
         elif tool == "list_nomenclature_categories" and chat_identity.enabled():
             from .services.onec_nomenclature_enrichment import list_categories
             outcome = list_categories(authenticated, arguments)
+        elif tool == "request_counterparty" and chat_identity.enabled():
+            from .services.onec_counterparties import prepare
+            outcome = prepare(authenticated, arguments)
+        elif (tool == "create_1c_counterparty" and chat_identity.enabled()
+                and set(arguments) == {"request_id", "confirmation_digest"}):
+            outcome = writes.create_chat_cards(authenticated, arguments["request_id"],
+                arguments["confirmation_digest"], kind="counterparty")
         elif tool == "request_nomenclature":
             if chat_identity.enabled():
                 outcome = writes.prepare_chat_cards(authenticated, arguments)

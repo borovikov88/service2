@@ -114,7 +114,7 @@ def review_digest(row):
 
 def _authorize(row):
     if row.chat_identity_id:
-        if (not row.approved_at or row.expires_at <= timezone.now() or row.kind != "nomenclature"
+        if (not row.approved_at or row.expires_at <= timezone.now() or row.kind not in {"nomenclature", "counterparty"}
                 or row.approved_digest != review_digest(row) or _intent_digest(row.card_plan) != row.approved_plan):
             raise drafts.DraftUnavailable
         config = integration_config()
@@ -505,6 +505,9 @@ def execute(ticket, kind):
 
 
 def _execute_approved(row, authenticated=None):
+    if row.kind == "counterparty":
+        from .onec_counterparties import execute
+        return execute(row, authenticated)
     if row.chat_identity_id:
         _check_actor(authenticated, row)
     writer = FreshWriter(_authorize(row))
@@ -613,7 +616,9 @@ def prepare_chat_cards(authenticated, arguments):
             "message": "Покажите эти карточки сотруднику в чате и создавайте только после его явного согласия."}
 
 
-def create_chat_cards(authenticated, request_id, confirmation_digest):
+def create_chat_cards(authenticated, request_id, confirmation_digest, *, kind="nomenclature"):
+    if kind not in {"nomenclature", "counterparty"}:
+        raise drafts.DraftUnavailable
     try:
         pk = uuid.UUID(request_id) if isinstance(request_id, str) else None
     except ValueError:
@@ -621,7 +626,7 @@ def create_chat_cards(authenticated, request_id, confirmation_digest):
     with transaction.atomic():
         actor, org = _check_actor(authenticated)
         row = OneCDraftRequest.objects.select_for_update().filter(pk=pk, user_id=actor, organization_id=org,
-            kind="nomenclature", chat_identity_id=authenticated.identity_id, token_hash__isnull=True).first()
+            kind=kind, chat_identity_id=authenticated.identity_id, token_hash__isnull=True).first()
         if (not row or not row.approved_plan or row.expires_at <= timezone.now()
                 or confirmation_digest != _intent_digest([review_digest(row), row.approved_plan])):
             raise drafts.DraftUnavailable

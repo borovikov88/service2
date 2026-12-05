@@ -131,7 +131,8 @@ class ChatIdentityTests(TestCase):
             "method": "tools/list", "params": {}}), content_type="application/json",
             HTTP_ACCEPT="application/json").json()["result"]["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
-            "get_chat_identity", "create_1c_document", "request_nomenclature", "create_1c_nomenclature", "list_nomenclature_categories"})
+            "get_chat_identity", "create_1c_document", "request_nomenclature", "create_1c_nomenclature", "list_nomenclature_categories",
+            "request_counterparty", "create_1c_counterparty"})
         with patch.object(identity, "begin") as begin, patch("pool_service.onec_drafts_views.writes") as writes:
             for tool in tools:
                 with self.subTest(tool=tool["name"]):

@@ -26,7 +26,8 @@ class OneCDraftRequest(models.Model):
     organization = models.ForeignKey("pool_service.Organization", on_delete=models.CASCADE, related_name="+")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
     token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)
-    kind = models.CharField(max_length=16, choices=[("document", "Документ"), ("nomenclature", "Номенклатура")])
+    kind = models.CharField(max_length=16, choices=[("document", "Документ"), ("nomenclature", "Номенклатура"),
+                                                 ("counterparty", "Контрагент")])
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField()
     intent = models.JSONField(null=True, editable=False)

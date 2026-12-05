@@ -18,6 +18,18 @@
 {% if row.intent.packaging %}<dt>Фасовка</dt><dd>{{ row.intent.packaging }}</dd>{% endif %}
 {% if row.intent.group %}<dt>Группа</dt><dd>{{ row.intent.group }}</dd>{% endif %}
 {% if row.intent.category %}<dt>Товарная категория</dt><dd>{{ row.intent.category }}</dd>{% endif %}
+{% if row.kind == "counterparty" %}
+<dt>Полное наименование</dt><dd>{{ row.intent.full_name }}</dd>
+<dt>Тип и роль</dt><dd>{{ row.intent.party_type }} · {{ row.intent.role }}</dd>
+<dt>ИНН</dt><dd>{{ row.intent.inn }}</dd>
+{% if row.intent.kpp %}<dt>КПП</dt><dd>{{ row.intent.kpp }}</dd>{% endif %}
+{% if row.intent.ogrn %}<dt>ОГРН / ОГРНИП</dt><dd>{{ row.intent.ogrn }}</dd>{% endif %}
+{% if row.intent.person_name %}<dt>ФИО предпринимателя</dt><dd>{{ row.intent.person_name }}</dd>{% endif %}
+<dt>Юридический адрес</dt><dd>{{ row.intent.legal_address }}</dd>
+{% if row.intent.phone %}<dt>Телефон</dt><dd>{{ row.intent.phone }}</dd>{% endif %}
+{% if row.intent.email %}<dt>Email</dt><dd>{{ row.intent.email }}</dd>{% endif %}
+<dt>Источник реквизитов</dt><dd>{{ row.intent.source }}</dd>
+{% endif %}
 </dl>
 {% if row.intent.lines %}
 <div class="scroll"><table><thead><tr><th>Наименование из запроса</th><th>Артикул</th><th>Количество</th><th>Единица</th><th>Цена</th></tr></thead>
