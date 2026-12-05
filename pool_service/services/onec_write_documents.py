@@ -9,6 +9,7 @@ from django.utils import timezone
 from .onec_write_connection import IDENT, ITEMS, WriteError, guid, text_filter
 from .onec_write_validation import checked_ref, require_profile, validate_links
 from .onec_trade_tax import TRADE, SALES, complete_trade
+from .onec_trade_items import stock_item_fields
 
 
 ORDER = "Document_ЗаказПоставщику"
@@ -115,7 +116,7 @@ def _scope_org(writer, key):
         raise WriteError("Организация вне настроенной области подключения 1С.")
 
 
-def _friendly_order(writer, intent, supplier):
+def _friendly_order(writer, intent, supplier, columns):
     rows = []
     for number, line in enumerate(intent["lines"], 1):
         if line.get("article"):
@@ -141,7 +142,7 @@ def _friendly_order(writer, intent, supplier):
             explicit = writer.active("Catalog_КлассификаторЕдиницИзмерения", [], text_filter("Description", line["unit"]))
             if not explicit or guid(explicit["Ref_Key"]) != unit:
                 raise WriteError("Единица из заказа отличается от единицы карточки. Уточните фасовку.")
-        result = {"LineNumber": number, "Номенклатура_Key": guid(card["Ref_Key"]), "Количество": line["quantity"],
+        result = {"LineNumber": number, **stock_item_fields(columns, card["Ref_Key"]), "Количество": line["quantity"],
                   "ЕдиницаИзмерения": unit, "ЕдиницаИзмерения_Type": "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"}
         if "price" in line:
             result["Цена"] = line["price"]
@@ -187,8 +188,8 @@ def document_payload(writer, entity, intent, key, submitted_at):
     if intent.get("lines"):
         if entity not in TRADE:
             raise WriteError("Для этого вида документа укажите табличные части по опубликованной схеме.")
-        dedicated["Запасы"] = _friendly_order(writer, intent, None if entity in SALES else dedicated.get("Контрагент_Key") or body.get("Контрагент_Key"))
         columns = complex_fields(writer, types.get("Запасы", ""))
+        dedicated["Запасы"] = _friendly_order(writer, intent, None if entity in SALES else dedicated.get("Контрагент_Key") or body.get("Контрагент_Key"), columns)
         if any(not row.keys() <= columns.keys() for row in dedicated["Запасы"]):
             raise WriteError("Колонки заказа отличаются от ожидаемых. Используйте табличные части по схеме 1С.")
         if any("Цена" in row for row in dedicated["Запасы"]):

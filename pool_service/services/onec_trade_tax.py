@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from .onec_write_connection import ITEMS, UNITS, WriteError, guid, reference_filter
 from .onec_trade_currency import resolve_currency
+from .onec_trade_items import stock_item_key
 
 PURCHASES = {"Document_ЗаказПоставщику", "Document_ПриходнаяНакладная"}
 SALES = {"Document_ЗаказПокупателя", "Document_РасходнаяНакладная"}
@@ -173,7 +174,7 @@ def complete_trade(writer, entity, body, intent):
     taxable = False
     for index, row in enumerate(body["Запасы"]):
         line = intent.get("lines", [])[index] if intent.get("lines") else {}
-        item_key = guid(row.get("Номенклатура_Key"))
+        item_key = stock_item_key(row)
         if item_key not in cards:
             cards[item_key] = writer.active(ITEMS, ["ЕдиницаИзмерения_Key", "ВидСтавкиНДС", "ТипНоменклатуры"], reference_filter("Ref_Key", item_key), folder=False)
         card = cards[item_key]
@@ -245,3 +246,5 @@ def require_complete_snapshot(entity, body):
     columns = {"СтавкаНДС_Key", "СуммаНДС", "Сумма", "Всего", "Цена", "Количество", "ЕдиницаИзмерения"}
     if not required <= body.keys() or not body.get("Запасы") or any(not columns <= row.keys() for row in body["Запасы"]):
         raise WriteError("Сохранённый план не содержит полного расчёта НДС. Подготовьте новый запрос с налоговыми реквизитами; старый не отправлен.")
+    for row in body["Запасы"]:
+        stock_item_key(row)

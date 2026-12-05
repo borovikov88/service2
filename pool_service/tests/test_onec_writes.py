@@ -54,10 +54,11 @@ LINE = {"LineNumber": "Edm.Int64", "Номенклатура_Key": G, "Коли�
         "Всего": N, "ЕдиницаИзмерения": S, "ЕдиницаИзмерения_Type": S}
 
 
-def xml_schema():
+def xml_schema(extra_row_types=None):
     schema = ET.Element("Schema", xmlns="http://schemas.microsoft.com/ado/2009/11/edm", Namespace="StandardODATA")
     container = ET.SubElement(schema, "EntityContainer", Name="Container")
-    row_types = {"Rows": LINE, ORDER_STOCK_ROW: {**LINE, "СтавкаНДС_Key": G, "СуммаНДС": N}}
+    row_types = {"Rows": LINE, ORDER_STOCK_ROW: {**LINE, "СтавкаНДС_Key": G, "СуммаНДС": N},
+                 **(extra_row_types or {})}
     for name, fields in {**SCHEMA, **row_types}.items():
         node = ET.SubElement(schema, "ComplexType" if name in row_types else "EntityType", Name=name)
         if name not in row_types:
