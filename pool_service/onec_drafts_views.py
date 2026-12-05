@@ -62,6 +62,8 @@ DESCRIPTIONS = {
     "nomenclature": "Только по явному поручению создать отсутствующие по артикулу карточки. Передать одну карточку или items из 1–10 карточек для личного подтверждения. Не вызывать автоматически из заказа.",
 }
 CARD_FIELDS = {"name": _text(200), "unit": _text(100), "article": _text(200), "packaging": _text(200), "group": _text(200), "item_type": {"type": "string", "enum": ["Запас", "Услуга", "Работа"]},
+               "category": {**_text(200), "description": "Точное название товарной категории из list_nomenclature_categories; если подходящей нет — название новой. Это не группа и не категория НДС."},
+               "photo_url": {**_text(2000), "description": "Прямая публичная HTTPS-ссылка на фото именно этого артикула у производителя или поставщика. JPEG/PNG/WebP; не ссылка на страницу товара."},
                "vat_category": {"type": "string", "enum": ["Общая", "Пониженная", "Нулевая", "БезНДС"]}}
 CARD = _obj(CARD_FIELDS, ["name", "unit", "article", "vat_category"])
 TYPED_FIELDS = {"type": "object", "maxProperties": 80, "additionalProperties": {"type": ["string", "boolean", "integer"]}}
@@ -96,7 +98,7 @@ def _connected_tools():
         confirm["required"].append("confirmation_digest")
     definitions = (
         ("create_1c_document", "Создать непроведённый документ с пустым автором и проверить фактический ответ 1С. Уточнить неоднозначные позиции перед записью. Если 1С заполнила автора, сообщить об этом; не обещать автоматическое назначение первого сотрудника.", document, True, True),
-        ("request_nomenclature", DESCRIPTIONS["nomenclature"], cards, False, False),
+        ("request_nomenclature", DESCRIPTIONS["nomenclature"], cards, False, True),
         ("create_1c_nomenclature", "Записать подтверждённые сотрудником карточки. Использовать request_id из результата подготовки.", confirm, True, True),
     )
     tools = [{"name": name, "description": description, "inputSchema": schema,
@@ -106,12 +108,15 @@ def _connected_tools():
             for name, description, schema, idempotent, external in definitions]
     if chat_identity.enabled():
         tools[0]["description"] = "Создать непроведённый документ с автором, подтверждённым для текущего чата. Уточните состав в чате перед записью. Для торговых документов обязательны валюта и признак включения НДС в цену. НДС закупки передайте структурированно в tax/lines или tables; НДС продажи определяется по организации на дату и карточке товара. Суммы рассчитываются и сверяются с tax.expected_total/expected_vat. Комментарий не задаёт НДС. Автор из текста не принимается."
-        tools[1]["description"] = "Подготовить явно запрошенные новые карточки. Обязательна vat_category: Общая, Пониженная, Нулевая или БезНДС; это категория товара, не процент продавца. item_type: Запас (по умолчанию), Услуга или Работа. Вернуть точный состав для согласования в ChatGPT. Покажите результат сотруднику. Переход на сайт не нужен."
+        tools[1]["description"] = "Подготовить явно запрошенные новые карточки. Для нового товара обязательны category и photo_url: сначала прочитайте list_nomenclature_categories, подберите подходящую существующую категорию по назначению товара; только при отсутствии подходящей предложите новую. Найдите фото точного артикула у производителя или поставщика; не выдумывайте ссылку. Покажите в чате фото, источник, категорию и отдельно отметьте создание новой категории. Все они входят в единое согласование карточек. Обязательна vat_category: Общая, Пониженная, Нулевая или БезНДС — это налоговая категория, не товарная. item_type: Запас (по умолчанию), Услуга или Работа. Уже существующие карточки не изменяются."
         tools[2]["description"] = "Создать карточки только после явного согласования в этом чате. Передайте request_id и confirmation_digest неизменными из подготовки."
         tools.insert(0, {"name": "get_chat_identity", "description": "Начните с этого инструмента в каждом новом чате. Возвращает имя подтверждённого сотрудника или переход «Открыть Service2» с возвратом в текущий чат. Сотрудник проверяет имя и нажимает «Разрешить доступ» только в Service2; после возвращения проверьте статус снова. Подтверждение не создаёт документы.",
             "inputSchema": _obj({}, []), "securitySchemes": [{"type": "oauth2", "scopes": [ONEC_DRAFTS.scope]}],
             "_meta": {"ui": {"resourceUri": WIDGET_URI, "visibility": ["model", "app"]},
                 "openai/outputTemplate": WIDGET_URI, "openai/widgetAccessible": True},
+            "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}})
+        tools.append({"name": "list_nomenclature_categories", "description": "Прочитать товарные категории 1С перед подбором категории нового товара. Без query — до 100 категорий, query сужает поиск по части названия. При truncated уточните query. Подберите категорию по назначению и типу товара; новая нужна только при отсутствии подходящей.",
+            "inputSchema": _obj({"query": _text(100)}, []), "securitySchemes": [{"type": "oauth2", "scopes": [ONEC_DRAFTS.scope]}],
             "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}})
     for tool in tools:
         tool.setdefault("_meta", {})["securitySchemes"] = tool["securitySchemes"]
@@ -157,6 +162,9 @@ def _connected_call(request, tool, arguments, authenticated, metadata=None):
                         "structuredContent": {"status": "confirmed", "employee_name": name}}
         if tool == "create_1c_document":
             outcome = writes.create_document(authenticated, arguments)
+        elif tool == "list_nomenclature_categories" and chat_identity.enabled():
+            from .services.onec_nomenclature_enrichment import list_categories
+            outcome = list_categories(authenticated, arguments)
         elif tool == "request_nomenclature":
             if chat_identity.enabled():
                 outcome = writes.prepare_chat_cards(authenticated, arguments)
@@ -181,7 +189,9 @@ def _connected_call(request, tool, arguments, authenticated, metadata=None):
                         "next_action": "resolve_reported_issue_in_chat"}}
         return _result(message, error=True)
     failed = any(item["status"] in {"unconfirmed", "author_not_empty", "author_mismatch"} for item in outcome.get("results", []))
+    images = outcome.pop("_image_content", [])
     result = {**_result(json.dumps(outcome, ensure_ascii=False), error=failed), "structuredContent": outcome}
+    result["content"].extend(images)
     if failed and chat_identity.enabled():
         result["content"].append({"type": "text", "text": CHAT_BLOCKED_GUIDANCE})
     return result
@@ -192,7 +202,7 @@ def _tools(request):
     tools = []
     for kind, name in KIND_TO_TOOL.items():
         for tool, description, schema, external in (
-            (name, f"{DESCRIPTIONS[kind]} Личный код из {start}", SCHEMAS[kind], False),
+            (name, f"{DESCRIPTIONS[kind]} Личный код из {start}", SCHEMAS[kind], kind == "nomenclature"),
             (CREATE_TOOLS[kind], "Записать в рабочую 1С по ранее подтверждённому личному коду. "
              "Сообщать только подтверждённые ссылки и номера. При неполном результате перечислить строки.",
              _obj({"ticket": TICKET}, ["ticket"]), True),
@@ -377,11 +387,13 @@ def draft_detail(request, pk):
         except WriteError as exc:
             message = message or str(exc)
     options = []
+    from .services.onec_nomenclature_enrichment import photo_previews
+    photos = photo_previews(row, preview.get("cards", []))
     for position, candidates in preview.get("candidates", {}).items():
         options.append({"position": position, "choices": [{"key": opt["Ref_Key"], "label": opt["Description"],
                         "article": opt["Артикул"], "selected": choices.get(position) == opt["Ref_Key"]} for opt in candidates]})
     return render(request, "onec_drafts/detail.html", {"row": row, "history_only": history_only, "connected": connected, "message": message or preview.get("message"), "renewed": renewed,
                   "digest": writes.review_digest(row), "plan": preview, "options": options,
-                  "batch_items": (row.intent or {}).get("items", []),
+                  "batch_items": (row.intent or {}).get("items", []), "photo_previews": photos,
                   "fields_json": json.dumps(row.intent.get("fields", {}), ensure_ascii=False, indent=2) if row.intent else "",
                   "tables_json": json.dumps(row.intent.get("tables", {}), ensure_ascii=False, indent=2) if row.intent else ""})

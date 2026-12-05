@@ -124,9 +124,13 @@ def nomenclature_intent(value):
 
 
 def _card(value):
-    _fields(value, ("name", "unit"), ("article", "packaging", "group", "item_type", "vat_category"))
+    _fields(value, ("name", "unit"), ("article", "packaging", "group", "item_type", "vat_category", "category", "photo_url"))
     intent = {"kind": "nomenclature", "name": _text(value["name"]), "unit": _text(value["unit"], 100)}
-    for name in ("article", "packaging", "group", "item_type", "vat_category"):
+    for name in ("article", "packaging", "group", "item_type", "vat_category", "category"):
         if name in value:
             intent[name] = _text(value[name])
+    if "photo_url" in value:
+        intent["photo_url"] = _text(value["photo_url"], 2000)
+        from .onec_nomenclature_enrichment import validate_photo_url
+        validate_photo_url(intent["photo_url"])
     return intent

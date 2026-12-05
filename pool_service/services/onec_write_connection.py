@@ -165,11 +165,15 @@ class FreshWriter:
                 if node.tag.rsplit("}", 1)[-1] in ("EntityType", "ComplexType"):
                     self.edm_nodes[owner] = node
 
-    def _call(self, method, path, *, query=None, body=None):
+    def _call(self, method, path, *, query=None, body=None, if_match=None):
         url = self.config.base_url + quote(path, safe="()'")
         query = dict(query or {}, **{"$format": "json"})
         url += "?" + urlencode(query, quote_via=quote)
         headers = {"Authorization": diagnostic._authorization(self.config), "Accept": "application/json"}
+        if if_match is not None:
+            if not isinstance(if_match, str) or not re.fullmatch(r"[A-Za-z0-9+/=]{1,128}", if_match):
+                raise WriteError("1С не вернула версию карточки для безопасной привязки фото.")
+            headers["If-Match"] = if_match
         data = None
         if body is not None:
             headers["Content-Type"] = "application/json; charset=utf-8"
@@ -178,7 +182,7 @@ class FreshWriter:
         try:
             with self.client.open(req, timeout=self.config.timeout_seconds) as response:
                 status = response.getcode()
-                if (method == "POST" and status not in (200, 201, 204)) or (method == "GET" and status != 200):
+                if (method in {"POST", "PATCH"} and status not in (200, 201, 204)) or (method == "GET" and status != 200):
                     raise TransportFailure("1С вернула неожиданный статус.")
                 if method == "POST":
                     created_key = _created_location_key(self.config.base_url, path, response.headers.get("Location"))
@@ -312,7 +316,12 @@ class FreshWriter:
         return match
 
     def create(self, entity, body):
-        if entity != ITEMS and not (IDENT.fullmatch(entity) and entity.startswith("Document_")
+        from .onec_nomenclature_enrichment import CATEGORIES, FILES, CATEGORY_FIELDS, FILE_FIELDS
+        if entity in {CATEGORIES, FILES}:
+            allowed = CATEGORY_FIELDS if entity == CATEGORIES else FILE_FIELDS
+            if set(body) != {"Ref_Key", *allowed}:
+                raise WriteError("Недопустимый состав категории или файла товара.")
+        elif entity != ITEMS and not (IDENT.fullmatch(entity) and entity.startswith("Document_")
                                     and body.get("Posted") is False):
             raise WriteError("Эта операция записи недоступна.")
         self.schema(entity, body)
@@ -326,3 +335,9 @@ class FreshWriter:
             return guid(key) if key else None
         except (UnicodeError, ValueError, AttributeError):
             raise TransportFailure("Не удалось проверить ответ 1С после создания.") from None
+
+    def set_item_photo(self, key, photo_key, version):
+        """The only catalog update exposed to the approved new-item workflow."""
+        self.schema(ITEMS, ["ФайлКартинки_Key", "DataVersion"])
+        self._call("PATCH", ITEMS + "(guid'" + guid(key) + "')",
+                   body={"ФайлКартинки_Key": guid(photo_key)}, if_match=version)

@@ -17,6 +17,7 @@
 {% if row.intent.unit %}<dt>Единица</dt><dd>{{ row.intent.unit }}</dd>{% endif %}
 {% if row.intent.packaging %}<dt>Фасовка</dt><dd>{{ row.intent.packaging }}</dd>{% endif %}
 {% if row.intent.group %}<dt>Группа</dt><dd>{{ row.intent.group }}</dd>{% endif %}
+{% if row.intent.category %}<dt>Товарная категория</dt><dd>{{ row.intent.category }}</dd>{% endif %}
 </dl>
 {% if row.intent.lines %}
 <div class="scroll"><table><thead><tr><th>Наименование из запроса</th><th>Артикул</th><th>Количество</th><th>Единица</th><th>Цена</th></tr></thead>
@@ -38,7 +39,8 @@
 {% else %}
 <form method="post">{% csrf_token %}<input type="hidden" name="digest" value="{{ digest }}">
 <input type="hidden" name="plan" value="{{ plan.digest }}">
-{% if plan.cards %}<h2>Сверка перед записью</h2><ul>{% for card in plan.cards %}<li>{{ card.article }} · {% if card.existing %}уже есть в 1С · {{ card.code }}{% else %}создать · {{ card.unit }} ({{ card.unit_ref }}){% if card.group %} · {{ card.group }} ({{ card.group_ref }}){% endif %}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% if plan.cards %}<h2>Сверка перед записью</h2><ul>{% for card in plan.cards %}<li>{{ card.article }} · {% if card.existing %}уже есть в 1С · {{ card.code }}{% else %}создать · {{ card.unit }} ({{ card.unit_ref }}){% if card.group %} · {{ card.group }} ({{ card.group_ref }}){% endif %}{% if card.category %} · категория: {{ card.category.name }} ({% if card.category.action == "create" %}создать новую{% else %}существующая{% endif %}){% endif %}{% if card.photo %} · <a href="{{ card.photo.url }}" rel="noreferrer">Источник фото</a>{% endif %}{% endif %}</li>{% endfor %}</ul>{% endif %}
+{% for photo in photo_previews %}<figure><img src="data:image/jpeg;base64,{{ photo.data }}" alt="Фото товара {{ photo.article }}" width="240"><figcaption>Сохранённое фото · {{ photo.article }}</figcaption></figure>{% endfor %}
 {% if plan.lines %}<h2>Позиции для записи в 1С</h2><div class="scroll"><table><thead><tr><th>Запрошено</th><th>Артикул из счёта</th><th>Карточка в 1С</th><th>Количество</th><th>Единица в 1С</th></tr></thead>
 <tbody>{% for line in plan.lines %}<tr><td>{{ line.requested }}</td><td>{{ line.article }}</td><td>{{ line.name }}</td><td>{{ line.quantity }}</td><td>{{ line.unit }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 {% if plan.labels %}<h2>Выбранные в 1С объекты</h2><ul>{% for obj in plan.labels %}<li>{{ obj.label }} · {{ obj.entity }} · {{ obj.key }}</li>{% endfor %}</ul>{% endif %}

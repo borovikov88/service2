@@ -131,7 +131,7 @@ class ChatIdentityTests(TestCase):
             "method": "tools/list", "params": {}}), content_type="application/json",
             HTTP_ACCEPT="application/json").json()["result"]["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
-            "get_chat_identity", "create_1c_document", "request_nomenclature", "create_1c_nomenclature"})
+            "get_chat_identity", "create_1c_document", "request_nomenclature", "create_1c_nomenclature", "list_nomenclature_categories"})
         with patch.object(identity, "begin") as begin, patch("pool_service.onec_drafts_views.writes") as writes:
             for tool in tools:
                 with self.subTest(tool=tool["name"]):
@@ -466,7 +466,7 @@ class ChatIdentityTests(TestCase):
 
     def test_cards_preview_and_digest_are_bound_to_same_chat(self):
         self.confirm()
-        preview = self.call("request_nomenclature", {"name": "Тест", "vat_category": "Общая", "unit": "шт", "article": "TEST-2"})
+        preview = self.call("request_nomenclature", {"name": "Тест", "item_type": "Услуга", "vat_category": "Общая", "unit": "шт", "article": "TEST-2"})
         self.assertFalse(preview["isError"], preview)
         content = preview["structuredContent"]
         self.assertNotIn("review_url", content)
@@ -485,12 +485,85 @@ class ChatIdentityTests(TestCase):
 
     def test_cards_mapping_revoked_after_preview_blocks_creation(self):
         self.confirm()
-        content = self.call("request_nomenclature", {"name": "Тест", "vat_category": "Общая", "unit": "шт", "article": "TEST-3"})["structuredContent"]
+        content = self.call("request_nomenclature", {"name": "Тест", "item_type": "Услуга", "vat_category": "Общая", "unit": "шт", "article": "TEST-3"})["structuredContent"]
         self.mapping.status = "excluded"
         self.mapping.save(update_fields=["status"])
         args = {key: content[key] for key in ("request_id", "confirmation_digest")}
         self.assertTrue(self.call("create_1c_nomenclature", args)["isError"])
         self.assertFalse(self.fresh.posts)
+
+    def test_new_stock_cards_require_product_category_and_photo_in_chat(self):
+        self.confirm()
+        result = self.call("request_nomenclature", {"name": "Тест", "vat_category": "Общая", "unit": "шт", "article": "STOCK-PHOTO"})
+        self.assertTrue(result["isError"])
+        self.assertIn("category", result["structuredContent"]["message"])
+        self.assertIn("photo_url", result["structuredContent"]["message"])
+        self.assertFalse(self.fresh.posts)
+
+    def test_chat_stock_preview_photo_digest_create_and_revocation(self):
+        from io import BytesIO
+        from PIL import Image
+        from .test_onec_nomenclature_enrichment import PhotoEndpoint
+        from pool_service.services.onec_nomenclature_enrichment import CATEGORIES, FILES, EMPTY, CATEGORY_FIELDS, FILE_FIELDS
+        self.confirm()
+        self.enterContext(patch.dict(SCHEMA, {
+            CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Code": "Edm.String", "Parent_Key": "Edm.Guid"},
+            FILES: {**CAT, **FILE_FIELDS},
+            ITEMS: {**SCHEMA[ITEMS], "ФайлКартинки_Key": "Edm.Guid", "DataVersion": "Edm.String", "КатегорияНоменклатуры_Key": "Edm.Guid"},
+        }))
+        fresh = PhotoEndpoint()
+        fresh.objects.update(self.fresh.objects)
+        self.fresh = fresh
+        self.enterContext(patch("pool_service.services.onec_write_connection.build_opener", return_value=fresh))
+        raw = BytesIO()
+        Image.new("RGB", (40, 30), "green").save(raw, "PNG")
+        self.enterContext(patch("pool_service.avito_services_media._download", return_value=raw.getvalue()))
+        card = {"name": "Тестовый товар", "unit": "шт", "article": "CHAT-PHOTO-1", "vat_category": "Общая",
+                "category": "Новая категория", "photo_url": "https://images.example.test/photo.png"}
+        preview = self.call("request_nomenclature", card)
+        self.assertFalse(preview["isError"], preview)
+        self.assertEqual(preview["structuredContent"]["resolved"][0]["category"]["action"], "create")
+        images = [c for c in preview["content"] if c["type"] == "image"]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0]["mimeType"], "image/jpeg")
+        self.assertNotIn(images[0]["data"], json.dumps(preview["structuredContent"]))
+        self.assertFalse(fresh.posts)
+        args = {k: preview["structuredContent"][k] for k in ("request_id", "confirmation_digest")}
+        self.confirm(chat="other-photo-chat")
+        self.assertTrue(self.call("create_1c_nomenclature", args, chat="other-photo-chat")["isError"])
+        self.assertTrue(self.call("create_1c_nomenclature", {**args, "confirmation_digest": "wrong"})["isError"])
+        self.assertFalse(fresh.posts)
+        result = self.call("create_1c_nomenclature", args)
+        self.assertFalse(result["isError"], result)
+        self.assertEqual(result["structuredContent"]["results"][0]["photo_status"], "verified")
+        self.assertEqual([entity for entity, _body in fresh.posts], [CATEGORIES, ITEMS, FILES])
+        self.assertFalse(self.call("create_1c_nomenclature", args)["isError"])
+        self.assertEqual(len(fresh.posts), 3)
+        second = self.call("request_nomenclature", {**card, "article": "CHAT-PHOTO-2"})
+        self.assertFalse(second["isError"], second)
+        args = {k: second["structuredContent"][k] for k in ("request_id", "confirmation_digest")}
+        self.mapping.status = "excluded"
+        self.mapping.save(update_fields=["status"])
+        self.assertTrue(self.call("create_1c_nomenclature", args)["isError"])
+        self.assertEqual(len(fresh.posts), 3)
+
+    def test_category_lookup_requires_same_chat_confirmation_and_current_access(self):
+        from pool_service.services.onec_nomenclature_enrichment import CATEGORIES, CATEGORY_FIELDS, EMPTY
+        self.confirm()
+        self.enterContext(patch.dict(SCHEMA, {CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Parent_Key": "Edm.Guid"}}))
+        raw = json.dumps({"value": [{"Ref_Key": str(uuid4()), "Description": "Категория", "Parent_Key": EMPTY,
+                                    "ТипНоменклатурыПоУмолчанию": "Запас"}]}).encode()
+        with patch("pool_service.services.onec_write_connection.FreshWriter._call", return_value=(raw, None)) as read:
+            self.assertTrue(self.call("list_nomenclature_categories", {}, chat="other-chat")["isError"])
+            self.assertFalse(read.called)
+            result = self.call("list_nomenclature_categories", {})
+            self.assertFalse(result["isError"], result)
+            self.assertEqual(result["structuredContent"]["categories"][0]["name"], "Категория")
+            self.mapping.status = "excluded"
+            self.mapping.save(update_fields=["status"])
+            read.reset_mock()
+            self.assertTrue(self.call("list_nomenclature_categories", {})["isError"])
+            self.assertFalse(read.called)
 
     def test_oauth_connection_resumes_consent_after_password_login(self):
         self.actor.set_password("synthetic-login-password")
