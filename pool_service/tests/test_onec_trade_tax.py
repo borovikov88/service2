@@ -16,9 +16,15 @@ from pool_service.services.onec_write_documents import document_payload, entity_
 from pool_service.services.onec_write_requests import _item_payload, _same_value
 from pool_service.services.onec_trade_tax import TRADE, SALES, POLICY, require_complete_snapshot, seller_policy
 from pool_service.tests.test_onec_writes import (
-    FreshEndpoint, xml_schema, SCHEMA, ORDER, ITEMS, UNITS, VAT_RATES, CAT, G, S, B, D, N, ORG, SUPPLIER, CURRENCY, BASE,
+    FreshEndpoint, xml_schema, SCHEMA, LINE, ORDER, ITEMS, UNITS, VAT_RATES, CAT, G, S, B, D, N, ORG, SUPPLIER, CURRENCY, BASE,
 )
 from pool_service.finance_imports.odata_profit import ODataConfig
+
+CUSTOMER_ORDER = "Document_ЗаказПокупателя"
+CUSTOMER_STOCK_ROW = CUSTOMER_ORDER + "_Запасы_RowType"
+CUSTOMER_STOCK = {name: kind for name, kind in LINE.items() if name != "Номенклатура_Key"}
+CUSTOMER_STOCK.update({"Номенклатура": S, "Номенклатура_Type": S, "СтавкаНДС_Key": G,
+                       "СуммаНДС": N, "ТипНоменклатурыЗапас": B})
 
 
 @override_settings(ONEC_FINANCE_TIME_ZONE="Asia/Barnaul")
@@ -30,7 +36,12 @@ class TradeTaxTests(SimpleTestCase):
         for entity in TRADE:
             additions[entity] = {**SCHEMA[ORDER], "СтруктурнаяЕдиница_Key": G, "ПоложениеСклада": S, "Договор_Key": G,
                                  "Расходы": SCHEMA[ORDER]["Запасы"]}
+        # UNF publishes the customer order's item as a compound reference.
+        additions[CUSTOMER_ORDER]["Запасы"] = f"Collection(StandardODATA.{CUSTOMER_STOCK_ROW})"
+        additions[CUSTOMER_ORDER + "_Запасы"] = {"Ref_Key": G, **CUSTOMER_STOCK}
         self.enterContext(patch.dict(SCHEMA, additions))
+        self.enterContext(patch("pool_service.tests.test_onec_writes.xml_schema",
+                                side_effect=lambda: xml_schema({CUSTOMER_STOCK_ROW: CUSTOMER_STOCK})))
         self.fresh = FreshEndpoint()
         self.item = self.fresh.seed(ITEMS, Артикул="SYNTH-01", Code="01", IsFolder=False)
         self.stock = self.fresh.seed("Catalog_СтруктурныеЕдиницы", Description="Тестовый склад")
@@ -82,6 +93,48 @@ class TradeTaxTests(SimpleTestCase):
             self.compile(args)
         args["fields"] = {"СуммаВключаетНДС": False}
         self.assertEqual(self.compile(args)["Запасы"][0]["СуммаНДС"], "26.84")
+
+    def test_customer_order_compound_item_matches_in_lines_tables_and_readback(self):
+        args = deepcopy(self.args)
+        args["document_type"] = CUSTOMER_ORDER
+        args["tax"] = {"price_includes_vat": True, "expected_total": "122", "expected_vat": "5.81"}
+        friendly = self.compile(args)
+        row = friendly["Запасы"][0]
+        self.assertNotIn("Номенклатура_Key", row)
+        self.assertEqual((row["Номенклатура"], row["Номенклатура_Type"]),
+                         (self.item, "StandardODATA." + ITEMS))
+        self.assertTrue(row["ТипНоменклатурыЗапас"])
+        args.pop("lines")
+        args["tables"] = {"Запасы": [{"Номенклатура": self.item, "Номенклатура_Type": "StandardODATA." + ITEMS,
+                                     "Количество": "2", "Цена": "61"}]}
+        typed = self.compile(args)
+        self.assertEqual(typed["Запасы"], friendly["Запасы"])
+        require_complete_snapshot(CUSTOMER_ORDER, typed)
+        actual = deepcopy(typed["Запасы"])
+        declared = SCHEMA[CUSTOMER_ORDER]["Запасы"]
+        self.assertTrue(_same_value(self.writer, declared, actual, typed["Запасы"]))
+        for field, value in (("Номенклатура", str(uuid4())), ("Номенклатура_Type", "StandardODATA." + SUPPLIER),
+                             ("СуммаНДС", "0")):
+            changed = deepcopy(actual)
+            changed[0][field] = value
+            self.assertFalse(_same_value(self.writer, declared, changed, typed["Запасы"]))
+        self.assertFalse(self.fresh.posts)
+
+    def test_customer_order_rejects_missing_wrong_deleted_or_foreign_item(self):
+        args = deepcopy(self.args)
+        args["document_type"] = CUSTOMER_ORDER
+        args["tax"].pop("default_rate")
+        args.pop("lines")
+        deleted = self.fresh.seed(ITEMS, IsFolder=False, DeletionMark=True)
+        valid = {"Номенклатура": self.item, "Номенклатура_Type": "StandardODATA." + ITEMS}
+        invalid = [{}, {"Номенклатура": self.item}, {"Номенклатура_Type": "StandardODATA." + ITEMS},
+                   {**valid, "Номенклатура_Type": "StandardODATA." + SUPPLIER},
+                   *({**valid, "Номенклатура": key} for key in (str(uuid4()), deleted, self.fresh.supplier))]
+        for item in invalid:
+            args["tables"] = {"Запасы": [{"Количество": "2", "Цена": "61", **item}]}
+            with self.subTest(item=item), self.assertRaises(WriteError):
+                self.compile(args)
+        self.assertFalse(self.fresh.posts)
 
     def test_comment_does_not_supply_vat_or_price_mode(self):
         for missing in ("default_rate", "price_includes_vat"):

@@ -7,6 +7,7 @@ from django.conf import settings
 
 from .onec_write_connection import IDENT, ITEMS, UNITS, WriteError, guid, reference_filter
 from .onec_trade_tax import TRADE
+from .onec_trade_items import stock_item_key
 
 
 ORDER = "Document_ЗаказПоставщику"
@@ -14,7 +15,7 @@ TRANSFER = "Document_ПеремещениеЗапасов"
 STOCK_ROWS = {"Запасы": ["Номенклатура_Key", "Количество"]}
 PROFILES = {
     **{entity: {"fields": ["Организация_Key", "Контрагент_Key", "ВалютаДокумента_Key", "ВидОперации", "НалогообложениеНДС"],
-                "tables": {"Запасы": ["Номенклатура_Key", "Количество", "Цена", "ЕдиницаИзмерения", "СтавкаНДС_Key", "СуммаНДС", "Сумма", "Всего"]}}
+                "tables": {"Запасы": ["Количество", "Цена", "ЕдиницаИзмерения", "СтавкаНДС_Key", "СуммаНДС", "Сумма", "Всего"]}}
        for entity in TRADE},
     TRANSFER: {"fields": ["Организация_Key", "СтруктурнаяЕдиница_Key", "СтруктурнаяЕдиницаПолучатель_Key"],
                "tables": STOCK_ROWS},
@@ -54,6 +55,8 @@ def require_profile(entity, body):
         if not isinstance(rows, list) or not rows:
             raise WriteError(f"Заполните табличную часть «{name}».")
         for row in rows:
+            if entity in TRADE and name == "Запасы":
+                stock_item_key(row)
             if any(row.get(column) is None or row.get(column) == "" for column in columns):
                 raise WriteError(f"Заполните обязательные колонки табличной части «{name}».")
             if "Количество" in columns:
