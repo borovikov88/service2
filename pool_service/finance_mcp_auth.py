@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from django.conf import settings
+from django.core import signing
 from django.db import transaction
 from django.utils import timezone
 
@@ -37,8 +38,10 @@ from pool_service.services.finance import can_manage_finance
 
 
 FINANCE_READ_SCOPE = "finance.read"
+CRM_WRITE_SCOPE = "crm.write"
+RESOURCE_SCOPES = (FINANCE_READ_SCOPE, CRM_WRITE_SCOPE)
 OFFLINE_ACCESS_SCOPE = "offline_access"
-SUPPORTED_SCOPES = frozenset({FINANCE_READ_SCOPE, OFFLINE_ACCESS_SCOPE})
+SUPPORTED_SCOPES = frozenset((*RESOURCE_SCOPES, OFFLINE_ACCESS_SCOPE))
 AUTHORIZATION_CODE_GRANT = "authorization_code"
 REFRESH_TOKEN_GRANT = "refresh_token"
 
@@ -237,7 +240,7 @@ def _random_secret():
     return secrets.token_urlsafe(48)
 
 
-def _normalize_scopes(value, *, require_finance_read=True):
+def _normalize_scopes(value):
     if value is None:
         values = {FINANCE_READ_SCOPE}
     elif not isinstance(value, str):
@@ -246,8 +249,8 @@ def _normalize_scopes(value, *, require_finance_read=True):
         values = {item for item in value.split() if item}
     if not values or not values.issubset(SUPPORTED_SCOPES):
         raise FinanceMcpOAuthError("invalid_scope", "Запрошен неподдерживаемый OAuth scope.")
-    if require_finance_read and FINANCE_READ_SCOPE not in values:
-        raise FinanceMcpOAuthError("invalid_scope", "Для MCP необходим scope finance.read.")
+    if not values.intersection(RESOURCE_SCOPES):
+        raise FinanceMcpOAuthError("invalid_scope", "Выберите разрешение Service2.")
     return sorted(values)
 
 
@@ -453,15 +456,63 @@ def validate_authorization_request(params):
     }
 
 
-def authorization_is_allowed(user, client):
-    if not user or not user.is_authenticated:
-        return False
-    organizations = list(
-        client.principal.organization_scopes.select_related("organization").all()
-    )
-    return bool(organizations) and all(
-        can_manage_finance(user, item.organization) for item in organizations
-    )
+def crm_consent_organizations(user, client):
+    from pool_service.services.crm_permissions import crm_staff_users
+    from pool_service.services.permissions import company_has_access
+
+    if not user or not user.is_active or user.is_superuser:
+        return []
+    return [scope for scope in scoped_organizations(client)
+            if company_has_access(scope.organization)
+            and crm_staff_users(scope.organization).filter(pk=user.pk).exists()]
+
+
+def _crm_consent_binding(user, authorization):
+    return [user.pk, authorization["client"].client_id, authorization["redirect_uri"],
+            authorization["resource"], authorization["state"], authorization["code_challenge"]]
+
+
+def seal_crm_consent(user, authorization, organizations):
+    """Bind the organizations displayed on this consent form to this OAuth request."""
+    return signing.dumps({"binding": _crm_consent_binding(user, authorization),
+                          "scopes": authorization["scopes"],
+                          "organizations": [item.organization_id for item in organizations]},
+                         salt="service2.v2.crm-consent", compress=True)
+
+
+def crm_grant_includes(grant, organization_id):
+    return f"crm.org:{organization_id}" in grant.scopes
+
+
+def _approved_crm_scope_markers(user, authorization):
+    try:
+        shown = signing.loads(authorization.get("crm_consent", ""), salt="service2.v2.crm-consent", max_age=3600)
+    except signing.BadSignature:
+        shown = {}
+    if (shown.get("binding") != _crm_consent_binding(user, authorization)
+            or not set(authorization["scopes"]).issubset(shown.get("scopes", ()))):
+        raise FinanceMcpOAuthError("access_denied", "Обновите страницу согласия Service2.", status=403)
+    offered = set(shown["organizations"])
+    markers = [f"crm.org:{scope.organization_id}" for scope in crm_consent_organizations(user, authorization["client"])
+               if scope.organization_id in offered]
+    if not markers:
+        raise FinanceMcpOAuthError("access_denied", "Доступ к показанным организациям изменился.", status=403)
+    return markers
+
+
+def permitted_scopes(user, client, requested):
+    if not user or not user.is_authenticated or not user.is_active:
+        return []
+    allowed = set()
+    if FINANCE_READ_SCOPE in requested:
+        organizations = scoped_organizations(client)
+        if organizations and all(can_manage_finance(user, item.organization) for item in organizations):
+            allowed.add(FINANCE_READ_SCOPE)
+    if CRM_WRITE_SCOPE in requested and crm_consent_organizations(user, client):
+        allowed.add(CRM_WRITE_SCOPE)
+    if allowed and OFFLINE_ACCESS_SCOPE in requested:
+        allowed.add(OFFLINE_ACCESS_SCOPE)
+    return sorted(allowed)
 
 
 def scoped_organizations(client):
@@ -511,7 +562,7 @@ def revoke_client(client, *, reason):
 
 def issue_authorization_code(*, authorization, user):
     client = authorization["client"]
-    if not authorization_is_allowed(user, client):
+    if not authorization["scopes"] or set(authorization["scopes"]) != set(permitted_scopes(user, client, authorization["scopes"])):
         raise FinanceMcpOAuthError("access_denied", "Недостаточно прав для выдачи финансового доступа.", status=403)
     now = timezone.now()
     raw_code = _random_secret()
@@ -521,11 +572,14 @@ def issue_authorization_code(*, authorization, user):
         # re-authorizing one link must not revoke sibling grants/tokens.
         # Explicit revoke and refresh-token replay protection remain scoped to
         # the affected grant.
+        grant_scopes = list(authorization["scopes"])
+        if CRM_WRITE_SCOPE in grant_scopes:
+            grant_scopes.extend(_approved_crm_scope_markers(user, authorization))
         grant = FinanceMcpGrant.objects.create(
             client=client,
             principal=client.principal,
             authorized_by=user,
-            scopes=authorization["scopes"],
+            scopes=grant_scopes,
             resource=authorization["resource"],
         )
         FinanceMcpAuthorizationCode.objects.create(
@@ -668,8 +722,8 @@ def exchange_refresh_token(params):
             scopes = sorted(original_scopes if requested_scopes is None else set(requested_scopes))
             if not set(scopes).issubset(original_scopes):
                 raise FinanceMcpOAuthError("invalid_scope", "Нельзя расширить scope через refresh token.")
-            if FINANCE_READ_SCOPE not in scopes:
-                raise FinanceMcpOAuthError("invalid_scope", "Для MCP необходим scope finance.read.")
+            if not set(scopes).intersection(RESOURCE_SCOPES) or not set(scopes).issubset(refresh.grant.scopes):
+                raise FinanceMcpOAuthError("invalid_scope", "Разрешение недоступно для этого подключения.")
             refresh.used_at = now
             response, _, replacement = _issue_tokens(
                 refresh.grant,
@@ -712,7 +766,8 @@ def authenticate_bearer_header(value) -> AuthenticatedFinanceMcpRequest:
         token.expires_at > now
         and token.revoked_at is None
         and token.audience == resource_url()
-        and FINANCE_READ_SCOPE in token.scopes
+        and set(token.scopes).intersection(RESOURCE_SCOPES)
+        and set(token.scopes).issubset(grant.scopes)
         and _grant_is_valid(grant, now=now, client=client, resource=token.audience)
     ):
         raise FinanceMcpOAuthError("invalid_token", "Access token недействителен.", status=401)
@@ -720,6 +775,19 @@ def authenticate_bearer_header(value) -> AuthenticatedFinanceMcpRequest:
     # intentionally best-effort and does not extend the token's lifetime.
     FinanceMcpAccessToken.objects.filter(pk=token.pk).update(last_used_at=now)
     return AuthenticatedFinanceMcpRequest(token=token, grant=grant, principal=grant.principal)
+
+
+def lock_crm_authorization(authenticated):
+    """Keep revocation ordered with an in-flight CRM write (grant before token)."""
+    grant = FinanceMcpGrant.objects.select_for_update().select_related("client__principal").get(pk=authenticated.grant.pk)
+    token = FinanceMcpAccessToken.objects.select_for_update().get(pk=authenticated.token.pk)
+    now = timezone.now()
+    if (token.grant_id != grant.pk or token.revoked_at or token.expires_at <= now
+            or token.audience != resource_url() or CRM_WRITE_SCOPE not in token.scopes
+            or CRM_WRITE_SCOPE not in grant.scopes or not grant.authorized_by_id
+            or not _grant_is_valid(grant, now=now, client=grant.client, resource=token.audience)):
+        raise FinanceMcpOAuthError("invalid_token", "Доступ к записи в CRM отозван.", status=401)
+    return grant
 
 
 def authorization_redirect_uri(redirect_uri, *, code=None, state=None, error=None, error_description=None):
@@ -751,7 +819,7 @@ def protected_resource_metadata():
         "authorization_servers": [issuer_url()],
         # offline_access is intentionally not a resource scope; the client may
         # request it from authorization-server metadata when it wants refresh.
-        "scopes_supported": [FINANCE_READ_SCOPE],
+        "scopes_supported": list(RESOURCE_SCOPES),
         "bearer_methods_supported": ["header"],
     }
 
@@ -764,7 +832,7 @@ def authorization_server_metadata():
         "response_types_supported": ["code"],
         "grant_types_supported": [AUTHORIZATION_CODE_GRANT, REFRESH_TOKEN_GRANT],
         "code_challenge_methods_supported": ["S256"],
-        "scopes_supported": [FINANCE_READ_SCOPE, OFFLINE_ACCESS_SCOPE],
+        "scopes_supported": [*RESOURCE_SCOPES, OFFLINE_ACCESS_SCOPE],
         "token_endpoint_auth_methods_supported": ["none"],
         "client_id_metadata_document_supported": True,
         "authorization_response_iss_parameter_supported": True,

@@ -105,12 +105,11 @@ class ContactCreationTests(TestCase):
         self.assertEqual(self.submit({"contact": {"name": "Allowed contact"}}).status_code, 200)
 
     def test_current_membership_and_employment_are_rechecked(self):
-        from pool_service.contact_creation import _authorize_locked
-        original = _authorize_locked
+        from pool_service.contact_creation import authorize_contact_creation as original
         def revoked(using, actor, organization):
             OrganizationAccess.objects.filter(user=actor, organization=organization).delete()
             return original(using, actor, organization)
-        with patch("pool_service.contact_creation._authorize_locked", side_effect=revoked):
+        with patch("pool_service.contact_creation.authorize_contact_creation", side_effect=revoked):
             self.assertEqual(self.submit({"contact": {"name": "Revoked synthetic"}}).status_code, 403)
         self.assertFalse(Client.objects.exists())
         Employee.objects.create(organization=self.org, user=self.user, is_active=False)

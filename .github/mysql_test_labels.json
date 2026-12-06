@@ -73,6 +73,7 @@
   "pool_service.tests.test_crm_commercial_card_migrations",
   "pool_service.tests.test_crm_commercial_migrations",
   "pool_service.tests.test_crm_live_pilot_commands",
+  "pool_service.tests.test_service2_crm_mcp",
   "pool_service.tests.test_crm_live_pilot_migrations",
   "pool_service.tests.test_crm_live_views",
   "pool_service.tests.test_crm_column_loading",

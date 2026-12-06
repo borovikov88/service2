@@ -49,8 +49,9 @@
 - Карточки сотрудников и помесячная история компенсации защищены финансовыми
   правами. Персональные данные и индивидуальные условия оплаты не переносить в
   Git, тестовые фикстуры или публичные логи.
-- Finance MCP и 1C Diagnostic MCP — разные read-only ресурсы с разными
-  scope/audience. Finance MCP читает управленческие данные Service2. 1C
+- Service2 v2 и 1C Diagnostic MCP — разные ресурсы с разными scope/audience.
+  Финансовые инструменты Service2 v2 требуют `finance.read`. Инструменты CRM
+  требуют отдельного согласия `crm.write` и действующих прав автора подключения. 1C
   Diagnostic MCP предназначен для ограниченной live-диагностики 1С и не
   импортирует, не подтверждает и не меняет данные.
 - Production health/error logging и санитизированная диагностика повторов
@@ -289,7 +290,7 @@ browser cookies или `auth.json` как скрытый запасной пут
 
 - `docs/ai/codex-direct-flow.md` — короткий рабочий цикл из Codex/ChatGPT/Work.
 - `docs/ai/deployment.md` — CI и production deployment.
-- `docs/ai/finance-mcp.md` — read-only управленческие данные через Finance MCP.
+- `docs/ai/finance-mcp.md` — финансовые данные и CRM в Service2 v2.
 - `docs/ai/onec-diagnostic-mcp.md` и
   `docs/ai/diagnostic-universal-read.md` — защищённая live-диагностика 1С.
 - `docs/ai/onec-direct-order-costs.md` — прямые затраты по заказам.
