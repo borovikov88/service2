@@ -19,6 +19,7 @@ from pool_service.finance_imports.management_finance import (
 )
 from pool_service.finance_mcp_auth import (
     CHATGPT_CLIENT_ID_METADATA_URL,
+    CRM_WRITE_SCOPE,
     FINANCE_READ_SCOPE,
     OFFLINE_ACCESS_SCOPE,
     fetch_trusted_chatgpt_client_metadata,
@@ -342,7 +343,7 @@ class FinanceMcpTests(TestCase):
         self.assertEqual(
             metadata.json()["resource"], MCP_SETTINGS["ADVISOR_FINANCE_MCP_RESOURCE_URL"]
         )
-        self.assertEqual(metadata.json()["scopes_supported"], [FINANCE_READ_SCOPE])
+        self.assertEqual(metadata.json()["scopes_supported"], [FINANCE_READ_SCOPE, CRM_WRITE_SCOPE])
         authorization_metadata = self.client.get(
             reverse("finance_mcp_authorization_server_metadata")
         ).json()

@@ -122,7 +122,7 @@ def _legacy_customer(values):
     return {"contact": contact, "company": company}
 
 
-def _authorize_locked(using, user, organization):
+def authorize_contact_creation(using, user, organization):
     # Recheck current membership, employment and subscription under the same
     # tenant mutex used by CRM conversion. No caller can choose another tenant.
     actor = get_user_model().objects.using(using).select_for_update().get(pk=user.pk)
@@ -135,6 +135,41 @@ def _authorize_locked(using, user, organization):
     if any(not employee.is_active or employee.employment_status == Employee.STATUS_DISMISSED for employee in employees):
         raise PermissionDenied
     return actor
+
+
+def create_directory_customer_command(*, actor, organization, operation_key, customer):
+    """Retryable directory creation with the same authorization and identity rules as the form."""
+    from .crm_commercial_models import CrmCommand
+    from .services.crm_commercial_commands import (
+        CommercialConflict, _locked_organization, _pilot_payload, _previous_pilot_command,
+    )
+
+    customer = normalize_customer(customer)
+    _, org_id, digest = _pilot_payload(actor=actor, organization=organization,
+        operation_key=operation_key, command_type="contact.create", customer=customer)
+    using = router.db_for_write(CrmCommand)
+    with transaction.atomic(using=using):
+        organization = _locked_organization(using, org_id)
+        actor = authorize_contact_creation(using, actor, organization)
+        previous = _previous_pilot_command(using, org_id, operation_key)
+        if previous:
+            if (previous.actor_id != actor.pk or previous.command_type != "contact.create"
+                    or previous.payload_hash != digest):
+                raise CommercialConflict("Этот ключ уже использован для другой операции.")
+            visible = readable_clients(actor).using(using).select_for_update().filter(organization=organization)
+            for key, kind in (("contact_id", "private"), ("company_id", "legal")):
+                if key in previous.result and not visible.filter(pk=previous.result[key], client_type=kind).exists():
+                    raise PermissionDenied
+            return dict(previous.result)
+        primary, person = resolve_conversion_customer(using, actor, organization, customer)
+        result = {}
+        if person:
+            result["contact_id"] = person.pk
+        if primary.client_type == "legal":
+            result["company_id"] = primary.pk
+        CrmCommand.objects.using(using).create(organization=organization, actor=actor,
+            operation_key=operation_key, command_type="contact.create", payload_hash=digest, result=result)
+        return result
 
 
 @login_required
@@ -170,7 +205,7 @@ def create(request):
             using = router.db_for_write(Client)
             with transaction.atomic(using=using):
                 organization = Organization.objects.using(using).select_for_update().get(pk=selected.pk)
-                actor = _authorize_locked(using, request.user, organization)
+                actor = authorize_contact_creation(using, request.user, organization)
                 client, contact = resolve_conversion_customer(using, actor, organization, customer)
                 if legacy and contact:
                     contact.first_name = str(values.get("first_name", "")).strip()

@@ -1,4 +1,4 @@
-"""HTTP endpoints for the protected, read-only Service2 finance MCP."""
+"""HTTP endpoints for Service2 v2 financial reads and scoped CRM commands."""
 
 from __future__ import annotations
 
@@ -21,7 +21,11 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from pool_service.finance_mcp_auth import (
+    CRM_WRITE_SCOPE,
     FINANCE_READ_SCOPE,
+    RESOURCE_SCOPES,
+    crm_consent_organizations,
+    permitted_scopes,
     FinanceMcpConfigurationError,
     FinanceMcpOAuthError,
     authorization_redirect_uri,
@@ -34,8 +38,11 @@ from pool_service.finance_mcp_auth import (
     protected_resource_metadata,
     protected_resource_metadata_url,
     scoped_organizations,
+    seal_crm_consent,
     validate_authorization_request,
 )
+from pool_service import crm_mcp_tools
+from pool_service.crm_mcp_schema import TOOLS as CRM_TOOLS
 from pool_service.models import FinanceMcpAuditEvent
 from pool_service.services.finance_advisor import (
     FinanceAdvisorScopeDenied,
@@ -104,7 +111,7 @@ def _protocol_version(request):
     return requested if requested in SUPPORTED_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION
 
 
-def _challenge(*, error=None, description=None):
+def _challenge(*, error=None, scope=None, description=None):
     try:
         metadata_url = protected_resource_metadata_url()
     except FinanceMcpConfigurationError:
@@ -112,7 +119,7 @@ def _challenge(*, error=None, description=None):
     values = [
         'realm="service2-finance"',
         f'resource_metadata="{metadata_url}"' if metadata_url else None,
-        f'scope="{FINANCE_READ_SCOPE}"',
+        f'scope="{scope or " ".join(RESOURCE_SCOPES)}"',
     ]
     if error:
         values.append(f'error="{error}"')
@@ -125,7 +132,7 @@ def _challenge(*, error=None, description=None):
 def _authorization_error_response(error, *, protocol_version):
     status = 403 if error.status == 403 else 401
     response = _mcp_response(
-        _jsonrpc_error(None, -32001, "Финансовый MCP требует действующий read-only Bearer token."),
+        _jsonrpc_error(None, -32001, "Для Service2 нужен действующий токен подключения."),
         status=status,
         protocol_version=protocol_version,
     )
@@ -482,6 +489,9 @@ def _tool_dispatch(principal, name, arguments):
 
 
 def _audit_values(name, arguments):
+    if name in CRM_TOOLS:
+        identifier = arguments.get("organization_id") if isinstance(arguments, dict) else None
+        return ([identifier] if type(identifier) is int and 0 < identifier <= 2**63 - 1 else []), None, None, ""
     organization_ids = arguments.get("organization_ids", []) if isinstance(arguments, dict) else []
     if not isinstance(organization_ids, list):
         organization_ids = []
@@ -526,7 +536,7 @@ def _audit(
     organization_ids, period_start, period_end, group_by = _audit_values(name, arguments)
     if resolved_organization_ids is not None:
         organization_ids = list(dict.fromkeys(resolved_organization_ids))
-    elif not organization_ids:
+    elif not organization_ids and name not in CRM_TOOLS:
         # The omitted filter means the complete server-side scope.  A denied
         # call must preserve that audit fact too, without returning the scope
         # to the MCP client.
@@ -624,8 +634,11 @@ def finance_mcp(request):
             _jsonrpc_result(request_id, {
                 "protocolVersion": selected,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "service2-finance-readonly", "version": "1.0.0"},
-                "instructions": "Read-only financial data from active confirmed Service2 sources. No import or write tools are available.",
+                "serverInfo": {"name": "service2-v2", "version": "2.0.0"},
+                "instructions": (
+                    "Service2. Finance tools read confirmed data. CRM commands act as the authorizing employee. "
+                    "Search for duplicates first. Retry a CRM command with exactly the same arguments and operation_key."
+                ),
             }),
             protocol_version=selected,
         )
@@ -635,9 +648,13 @@ def finance_mcp(request):
             status=400,
             protocol_version=protocol_version,
         )
+    scopes = authenticated.token.scopes
     if method == "tools/list":
+        definitions = _tool_definitions() if FINANCE_READ_SCOPE in scopes else []
+        if CRM_WRITE_SCOPE in scopes:
+            definitions.extend(CRM_TOOLS.values())
         return _mcp_response(
-            _jsonrpc_result(request_id, {"tools": _tool_definitions()}),
+            _jsonrpc_result(request_id, {"tools": definitions}),
             protocol_version=protocol_version,
         )
     if method != "tools/call":
@@ -648,11 +665,12 @@ def finance_mcp(request):
     name = params.get("name")
     arguments = params.get("arguments", {})
     started = monotonic()
-    if not isinstance(name, str) or name not in TOOL_NAMES or not isinstance(arguments, dict):
+    if not isinstance(name, str) or (name not in TOOL_NAMES and name not in CRM_TOOLS) or not isinstance(arguments, dict):
         _audit(
             authenticated,
-            name=name if isinstance(name, str) else "invalid_tool",
-            arguments=arguments if isinstance(arguments, dict) else {},
+            name=name if isinstance(name, str) and (name in TOOL_NAMES or name in CRM_TOOLS) else "invalid_tool",
+            arguments={},
+            resolved_organization_ids=[],
             result=FinanceMcpAuditEvent.RESULT_DENIED,
             started=started,
         )
@@ -660,8 +678,20 @@ def finance_mcp(request):
             _jsonrpc_error(request_id, -32602, "Unknown tool or invalid arguments"),
             protocol_version=protocol_version,
         )
+    is_crm = name in CRM_TOOLS
+    required_scope = CRM_WRITE_SCOPE if is_crm else FINANCE_READ_SCOPE
+    if required_scope not in scopes:
+        _audit(authenticated, name=name, arguments={}, resolved_organization_ids=[],
+               result=FinanceMcpAuditEvent.RESULT_DENIED, started=started)
+        response = _mcp_response(_jsonrpc_error(request_id, -32001, "Для операции нужно новое согласие Service2."),
+                                 status=403, protocol_version=protocol_version)
+        response["WWW-Authenticate"] = _challenge(error="insufficient_scope", scope=required_scope)
+        return response
     try:
-        data = _tool_dispatch(authenticated.principal, name, arguments)
+        if is_crm:
+            data = crm_mcp_tools.dispatch(authenticated, name, arguments)
+        else:
+            data = _tool_dispatch(authenticated.principal, name, arguments)
         response_bytes = len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         _audit(
             authenticated,
@@ -672,6 +702,14 @@ def finance_mcp(request):
             response_bytes=response_bytes,
             resolved_organization_ids=_response_organization_ids(data),
         )
+    except FinanceMcpOAuthError as exc:
+        _audit(authenticated, name=name, arguments=arguments, result=FinanceMcpAuditEvent.RESULT_DENIED, started=started)
+        return _authorization_error_response(exc, protocol_version=protocol_version)
+    except crm_mcp_tools.CrmToolError as exc:
+        _audit(authenticated, name=name, arguments=arguments, result=FinanceMcpAuditEvent.RESULT_DENIED, started=started)
+        return _mcp_response(_jsonrpc_result(request_id, {
+            "content": [{"type": "text", "text": str(exc)}], "isError": True,
+        }), protocol_version=protocol_version)
     except (FinanceAdvisorScopeDenied, FinanceAdvisorValidationError) as exc:
         _audit(
             authenticated,
@@ -699,14 +737,14 @@ def finance_mcp(request):
         )
         return _mcp_response(
             _jsonrpc_result(request_id, {
-                "content": [{"type": "text", "text": "Сервер не смог безопасно выполнить финансовый запрос."}],
+                "content": [{"type": "text", "text": "Не удалось завершить запрос Service2. При повторе сохраните прежний ключ операции."}],
                 "isError": True,
             }),
             protocol_version=protocol_version,
         )
     return _mcp_response(
         _jsonrpc_result(request_id, {
-            "content": [{"type": "text", "text": "Данные получены из активных подтверждённых источников Service2."}],
+            "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False) if is_crm else "Данные получены из активных подтверждённых источников Service2."}],
             "structuredContent": data,
             "isError": False,
         }),
@@ -773,9 +811,9 @@ def finance_oauth_authorize(request):
     except (FinanceMcpOAuthError, FinanceMcpConfigurationError) as exc:
         return _oauth_error_page(exc)
     client = authorization["client"]
-    from pool_service.finance_mcp_auth import authorization_is_allowed
-
-    if not authorization_is_allowed(request.user, client):
+    authorization["scopes"] = permitted_scopes(request.user, client, authorization["scopes"])
+    scopes = authorization["scopes"]
+    if not scopes:
         # The redirect URI and state were already fully validated.  OAuth
         # clients that opt into ``authorization_response_iss_parameter`` need
         # a normal authorization error response (including ``iss``), rather
@@ -786,13 +824,21 @@ def finance_oauth_authorize(request):
             error="access_denied",
         )))
     if request.method == "GET":
+        crm_organizations = crm_consent_organizations(request.user, client) if CRM_WRITE_SCOPE in scopes else []
+        form_params = {**params, "scope": " ".join(scopes)}
+        if crm_organizations:
+            form_params["crm_consent"] = seal_crm_consent(request.user, authorization, crm_organizations)
         return _no_store(render(request, "pool_service/finance_mcp/authorize.html", {
             "client": client,
-            "organizations": scoped_organizations(client),
-            "scope": " ".join(authorization["scopes"]),
-            "oauth_params": params,
+            "finance_organizations": scoped_organizations(client) if FINANCE_READ_SCOPE in scopes else [],
+            "crm_organizations": crm_organizations, "oauth_params": form_params,
         }))
-    if request.POST.get("decision") != "approve":
+    authorization["crm_consent"] = params.get("crm_consent", "")
+    decision = request.POST.get("decision")
+    selection = {"finance_only": FINANCE_READ_SCOPE, "crm_only": CRM_WRITE_SCOPE}.get(decision)
+    if selection and selection in scopes:
+        authorization["scopes"] = [scope for scope in scopes if scope not in RESOURCE_SCOPES or scope == selection]
+    elif decision != "approve":
         return _no_store(redirect(authorization_redirect_uri(
             authorization["redirect_uri"],
             state=authorization["state"],
