@@ -588,6 +588,37 @@ def conversation_update(request, conversation_uuid):
 
 
 @login_required
+@require_GET
+def avito_message_image(request, message_id):
+    organization = _context(request, "can_view_conversations")
+    message = get_object_or_404(
+        ConversationMessage.objects.select_related("conversation__connection__channel"),
+        pk=message_id, direction="in", body="[image]", conversation__connection_id=4,
+        conversation__organization=organization,
+        conversation__connection__channel__organization=organization,
+        conversation__connection__channel__kind="avito",
+    )
+    from .communication_avito_media import cache_incoming_image
+    try:
+        attachment = cache_incoming_image(message)
+        # A first open may wait for Avito. Recheck current employee permissions
+        # before returning bytes if access was revoked during that wait.
+        current_user = User.objects.filter(pk=request.user.pk, is_active=True).first()
+        if not current_user or not conversation_capability(current_user, "can_view_conversations", organization):
+            raise PermissionDenied
+        response = FileResponse(attachment.original.open("rb"),
+            as_attachment=request.GET.get("inline") != "1",
+            filename=attachment.original_name, content_type=attachment.content_type)
+    except (AvitoError, OSError):
+        response = HttpResponse("Фото Авито пока недоступно. Попробуйте открыть его позже.",
+            status=502, content_type="text/plain; charset=utf-8")
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    return response
+
+
+@login_required
 def attachment_download(request, attachment_id):
     organization = _context(request, "can_view_conversations")
     attachment = get_object_or_404(

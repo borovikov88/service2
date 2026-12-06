@@ -230,6 +230,7 @@ from .communication_crm import (
 from . import customer_reminder_views
 from .communication_views import (
     attachment_download,
+    avito_message_image,
     call_analysis_bulk,
     call_analysis_retry,
     call_analysis_status,
@@ -381,6 +382,7 @@ urlpatterns = [
     path("communications/<uuid:conversation_uuid>/take/", conversation_take, name="communication_take"),
     path("communications/<uuid:conversation_uuid>/update/", conversation_update, name="communication_update"),
     path("communications/attachments/<int:attachment_id>/", attachment_download, name="communication_attachment"),
+    path("communications/avito/messages/<int:message_id>/image/", avito_message_image, name="communication_avito_image"),
     path("communications/calls/<int:call_id>/recording/", call_recording, name="communication_call_recording"),
     path("communications/calls/<int:call_id>/analysis/retry/", call_analysis_retry, name="communication_call_analysis_retry"),
     path("api/communications/notifications/", communication_notification_feed, name="communication_notification_feed"),
