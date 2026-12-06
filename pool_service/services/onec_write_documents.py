@@ -10,6 +10,7 @@ from .onec_write_connection import IDENT, ITEMS, WriteError, guid, text_filter
 from .onec_write_validation import checked_ref, require_profile, validate_links
 from .onec_trade_tax import TRADE, SALES, EXTRA_EXPENSES, FINANCIAL_DOCUMENTS, complete_trade
 from .onec_trade_items import stock_item_fields
+from .onec_price_setting import PRICE_SETTING, complete_prices
 
 
 ORDER = "Document_ЗаказПоставщику"
@@ -61,7 +62,7 @@ def scalar(field, dtype, value, writer):
             except ValueError:
                 raise WriteError("Дата реквизита должна быть в формате ISO.") from None
             return parsed.isoformat()
-        receipt_type = field == "ДокументПоступления_Type" and value == "StandardODATA.Document_ПриходнаяНакладная"
+        receipt_type = field in {"ДокументПоступления_Type", "ДокументОснование_Type"} and value == "StandardODATA.Document_ПриходнаяНакладная"
         if field.endswith("_Type") and ((not value.startswith("StandardODATA.Catalog_") and not receipt_type)
                                        or value.partition(".")[2] not in writer.entities):
             raise WriteError("Для составной ссылки требуется опубликованный справочник.")
@@ -157,6 +158,8 @@ def _friendly_order(writer, intent, supplier, columns):
 
 
 def document_payload(writer, entity, intent, key, submitted_at):
+    if entity != PRICE_SETTING and "price_setting" in intent:
+        raise WriteError("price_setting применим только к установке цен номенклатуры.")
     if entity != EXTRA_EXPENSES and ("purchase_receipts" in intent or "allocation_method" in intent):
         raise WriteError("Приобретения и способ распределения применимы только к дополнительным расходам.")
     types = writer.schema(entity, ("Posted",)).field_types
@@ -175,7 +178,7 @@ def document_payload(writer, entity, intent, key, submitted_at):
                 out["LineNumber"] = index
             body[name].append(out)
     dedicated = {}
-    if intent.get("organization"):
+    if intent.get("organization") and entity != PRICE_SETTING:
         dedicated["Организация_Key"] = find_party(writer, "Catalog_Организации", intent["organization"])
     if intent.get("counterparty"):
         dedicated["Контрагент_Key"] = find_party(writer, "Catalog_Контрагенты", intent["counterparty"])
@@ -219,6 +222,8 @@ def document_payload(writer, entity, intent, key, submitted_at):
         local_time = timezone.localtime(submitted_at, accounting_zone)
         body["Date"] = local_time.replace(microsecond=0, tzinfo=None).isoformat()
     complete_trade(writer, entity, body, intent)
+    if entity == PRICE_SETTING:
+        complete_prices(writer, body, intent)
     if entity == EXTRA_EXPENSES:
         from .onec_additional_expenses import complete_expenses
         complete_expenses(writer, body, intent)
