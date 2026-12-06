@@ -5,7 +5,7 @@ from django.http import HttpResponse
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 
-from pool_service.finance_mcp_auth import FINANCE_READ_SCOPE, OFFLINE_ACCESS_SCOPE
+from pool_service.finance_mcp_auth import CRM_WRITE_SCOPE, FINANCE_READ_SCOPE, OFFLINE_ACCESS_SCOPE
 from pool_service.onec_diagnostic_mcp_auth import DIAGNOSTIC_READ_SCOPE
 from pool_service.onec_diagnostic_mcp_views import MCP_PROTOCOL_VERSION
 
@@ -51,7 +51,7 @@ class OneCDiagnosticSharedOAuthTests(SimpleTestCase):
         self.assertEqual(data["token_endpoint"], f"{ROOT}/oauth/finance/token")
         self.assertEqual(
             set(data["scopes_supported"]),
-            {FINANCE_READ_SCOPE, OFFLINE_ACCESS_SCOPE, DIAGNOSTIC_READ_SCOPE},
+            {FINANCE_READ_SCOPE, CRM_WRITE_SCOPE, OFFLINE_ACCESS_SCOPE, DIAGNOSTIC_READ_SCOPE},
         )
 
     def test_old_diagnostic_metadata_alias_uses_same_shared_server(self):
