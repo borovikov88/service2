@@ -45,8 +45,21 @@ def _line(value):
 
 
 def document_intent(value):
-    _fields(value, ("document_type",), ("organization", "counterparty", "source_number", "source_date", "lines", "details", "fields", "tables", "tax", "currency"))
+    _fields(value, ("document_type",), ("organization", "counterparty", "source_number", "source_date", "lines", "details", "fields", "tables", "tax", "currency", "purchase_receipts", "allocation_method"))
     intent = {"kind": "document", "document_type": _text(value["document_type"], 100)}
+    if "purchase_receipts" in value:
+        from .onec_write_connection import guid
+        refs = value["purchase_receipts"]
+        if not isinstance(refs, list) or not 1 <= len(refs) <= 10 or not all(isinstance(ref, str) for ref in refs):
+            raise InvalidIntent("Выберите от одного до десяти приобретений по ссылкам 1С.")
+        refs = [guid(ref) for ref in refs]
+        if len(set(refs)) != len(refs):
+            raise InvalidIntent("Одно приобретение нельзя указывать дважды.")
+        intent["purchase_receipts"] = refs
+    if "allocation_method" in value:
+        if value["allocation_method"] not in ("amount", "quantity"):
+            raise InvalidIntent("Распределение расходов: amount — по стоимости, quantity — по количеству.")
+        intent["allocation_method"] = value["allocation_method"]
     for name in ("organization", "counterparty", "source_number", "source_date", "details", "currency"):
         if name in value:
             intent[name] = _text(value[name], 500 if name == "details" else 160)

@@ -9,6 +9,8 @@ from .onec_trade_items import stock_item_key
 PURCHASES = {"Document_ЗаказПоставщику", "Document_ПриходнаяНакладная"}
 SALES = {"Document_ЗаказПокупателя", "Document_РасходнаяНакладная"}
 TRADE = PURCHASES | SALES
+EXTRA_EXPENSES = "Document_ДополнительныеРасходы"
+FINANCIAL_DOCUMENTS = TRADE | {EXTRA_EXPENSES}
 RATES = "Catalog_СтавкиНДС"
 POLICY = "InformationRegister_НастройкиУчетаНДС"
 ORG = "Catalog_Организации"
@@ -121,7 +123,8 @@ def _set_checked(body, field, value):
 
 
 def _trade_header(writer, entity, body, intent):
-    _set_checked(body, "ВидОперации", OPERATIONS[entity])
+    if entity in OPERATIONS:
+        _set_checked(body, "ВидОперации", OPERATIONS[entity])
     # Purchase cost treatment is separate from supplier VAT and from price-includes-VAT.
     org = writer.active(ORG, ["НДСВключатьВСтоимость"], reference_filter("Ref_Key", body["Организация_Key"]))
     if not org or type(org["НДСВключатьВСтоимость"]) is not bool:
@@ -151,9 +154,10 @@ def _trade_header(writer, entity, body, intent):
 
 def complete_trade(writer, entity, body, intent):
     """One gate for friendly lines AND typed tables; all computed fields enter readback."""
-    if entity not in TRADE:
+    if entity not in FINANCIAL_DOCUMENTS:
         return
-    if not body.get("Организация_Key") or not body.get("Контрагент_Key") or not body.get("Запасы"):
+    table = "Расходы" if entity == EXTRA_EXPENSES else "Запасы"
+    if not body.get("Организация_Key") or not body.get("Контрагент_Key") or not body.get(table):
         raise WriteError("Укажите организацию, контрагента и позиции документа.")
     tax = intent.get("tax", {})
     if "price_includes_vat" in tax:
@@ -172,7 +176,7 @@ def complete_trade(writer, entity, body, intent):
 
     total, vat_total = Decimal(0), Decimal(0)
     taxable = False
-    for index, row in enumerate(body["Запасы"]):
+    for index, row in enumerate(body[table]):
         line = intent.get("lines", [])[index] if intent.get("lines") else {}
         item_key = stock_item_key(row)
         if item_key not in cards:
@@ -180,7 +184,9 @@ def complete_trade(writer, entity, body, intent):
         card = cards[item_key]
         if not card or card["ТипНоменклатуры"] not in {"Запас", "Услуга", "Работа"}:
             raise WriteError("Не удалось проверить вид и единицу номенклатуры.")
-        columns = writer.entities.get(entity + "_Запасы")
+        if entity == EXTRA_EXPENSES and card["ТипНоменклатуры"] not in {"Услуга", "Работа"}:
+            raise WriteError("В дополнительных расходах выберите услугу или работу, например доставку.")
+        columns = writer.entities.get(entity + "_" + table)
         if columns and "ТипНоменклатурыЗапас" in columns.field_types:
             _set_checked(row, "ТипНоменклатурыЗапас", card["ТипНоменклатуры"] == "Запас")
         unit = guid(card["ЕдиницаИзмерения_Key"])
@@ -210,7 +216,7 @@ def complete_trade(writer, entity, body, intent):
         if "vat_amount" in line:
             _put_amount(row, "СуммаНДС", number(line["vat_amount"], "НДС из документа"))
         # Preserve a supplier's per-line rounding within one kopeck; no tolerance for 0/none.
-        vat = _put_amount(row, "СуммаНДС", calculated_vat, tolerance=CENT if entity in PURCHASES and percent else Decimal(0))
+        vat = _put_amount(row, "СуммаНДС", calculated_vat, tolerance=CENT if entity in PURCHASES | {EXTRA_EXPENSES} and percent else Decimal(0))
         gross = amount if body["СуммаВключаетНДС"] else amount + vat
         _put_amount(row, "Всего", gross)
         total += gross
@@ -232,7 +238,7 @@ def complete_trade(writer, entity, body, intent):
         if field in body and number(body[field], field):
             raise WriteError("Доставку включите отдельной согласованной строкой документа.")
     for name, entries in body.items():
-        if isinstance(entries, list) and entries and name not in {"Запасы", "ДополнительныеРеквизиты"}:
+        if isinstance(entries, list) and entries and name not in ({"Расходы"} if entity == EXTRA_EXPENSES else {"Запасы", "ДополнительныеРеквизиты"}):
             raise WriteError("Эта табличная часть требует отдельного расчёта итогов.")
     if entity in {"Document_ПриходнаяНакладная", "Document_РасходнаяНакладная"}:
         _set_checked(body, "ПоложениеСклада", "ВШапке" if body.get("СтруктурнаяЕдиница_Key") else "ВТабличнойЧасти")
@@ -240,6 +246,10 @@ def complete_trade(writer, entity, body, intent):
 
 def require_complete_snapshot(entity, body):
     """Old, not-yet-attempted frozen plans cannot bypass the new financial gate."""
+    if entity == EXTRA_EXPENSES:
+        from .onec_additional_expenses import require_expense_snapshot
+        require_expense_snapshot(body)
+        return
     if entity not in TRADE:
         return
     required = {"НалогообложениеНДС", "СуммаВключаетНДС", "СуммаДокумента", "ВалютаДокумента_Key", "Курс", "Кратность"}

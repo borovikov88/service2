@@ -329,19 +329,26 @@ def _verify(writer, entity, fence, body, row, identity, status):
         compare_contents = False
         status = "exists" if fence.is_existing else "verified"
     receipt = _result(entity, remote, status, include_author=direct_document)
-    from .onec_trade_tax import TRADE
-    complete_tax = ((not direct_document or (row.document_snapshot or {}).get("trade_version") == 2)
-                    and "СуммаВключаетНДС" in body and "СуммаДокумента" in body and body.get("Запасы")
-                    and all({"СтавкаНДС_Key", "СуммаНДС", "Всего"} <= line.keys() for line in body["Запасы"]))
-    if entity in TRADE and compare_contents and not complete_tax:
+    from .onec_trade_tax import EXTRA_EXPENSES, FINANCIAL_DOCUMENTS
+    table = "Расходы" if entity == EXTRA_EXPENSES else "Запасы"
+    version = (row.document_snapshot or {}).get("expense_version" if entity == EXTRA_EXPENSES else "trade_version")
+    complete_tax = ((not direct_document or version == (1 if entity == EXTRA_EXPENSES else 2))
+                    and "СуммаВключаетНДС" in body and "СуммаДокумента" in body and body.get(table)
+                    and all({"СтавкаНДС_Key", "СуммаНДС", "Всего"} <= line.keys() for line in body[table]))
+    if entity in FINANCIAL_DOCUMENTS and compare_contents and not complete_tax:
         receipt["tax_verification"] = "not_in_original_plan"
-    if entity in TRADE and compare_contents and complete_tax:
+    if entity in FINANCIAL_DOCUMENTS and compare_contents and complete_tax:
         receipt["tax_verification"] = "creation_fields"
         receipt["amounts"] = {"total": str(remote["СуммаДокумента"]),
-            "vat": str(sum(Decimal(str(line["СуммаНДС"])) for line in remote["Запасы"])),
+            "vat": str(sum(Decimal(str(line["СуммаНДС"])) for line in remote[table])),
             "price_includes_vat": remote["СуммаВключаетНДС"],
             "lines": [{"vat_rate_ref": line["СтавкаНДС_Key"], "vat": str(line["СуммаНДС"]),
-                       "total": str(line["Всего"])} for line in remote["Запасы"]]}
+                       "total": str(line["Всего"])} for line in remote[table]]}
+        if entity == EXTRA_EXPENSES:
+            receipt["allocation_verification"] = "creation_fields"
+            receipt["purchase_receipts"] = list(dict.fromkeys(line["ДокументПоступления"] for line in remote["Запасы"]))
+            receipt["allocation"] = [{"item_ref": line["Номенклатура_Key"], "receipt_ref": line["ДокументПоступления"],
+                "total": str(line["СуммаРасходов"]), "net": str(line["СуммаРасходовБезНДС"])} for line in remote["Запасы"]]
     if direct_document:
         receipt["verification"] = "creation_fields" if compare_contents else "document_identity"
     if not fence.verified_at:
@@ -385,6 +392,9 @@ def _document_snapshot(row, writer, authenticated):
             locked = OneCDraftRequest.objects.select_for_update().get(pk=row.pk)
             if locked.document_snapshot is None:
                 locked.document_snapshot = {"entity": entity, "body": body, "trade_version": 2}
+                from .onec_trade_tax import EXTRA_EXPENSES
+                if entity == EXTRA_EXPENSES:
+                    locked.document_snapshot["expense_version"] = 1
                 locked.save(update_fields=["document_snapshot"])
             snapshot = locked.document_snapshot
     row.document_snapshot = snapshot
@@ -446,10 +456,15 @@ def _run_one(row, writer, source, position, authenticated=None):
         identity = _identity(row, entity, body)
     token = _fence_key(writer, entity, identity)
     if row.kind == "document" and not OneCWriteFence.objects.filter(pk=token).exists():
-        from .onec_trade_tax import TRADE, require_complete_snapshot
+        from .onec_trade_tax import TRADE, EXTRA_EXPENSES, require_complete_snapshot
         if direct_document and entity in TRADE and (row.document_snapshot or {}).get("trade_version") != 2:
             raise WriteError("Старый план документа не проверен новым расчётом НДС. Подготовьте новый запрос; запись не выполнялась.")
         require_complete_snapshot(entity, body)
+        if entity == EXTRA_EXPENSES:
+            if direct_document and (row.document_snapshot or {}).get("expense_version") != 1:
+                raise WriteError("Старый план дополнительных расходов не проверен. Подготовьте новый запрос; запись не выполнялась.")
+            from .onec_additional_expenses import verify_expense_sources
+            verify_expense_sources(writer, body)
     fence = None
     prior_claim = OneCWriteFence.objects.filter(pk=token).first()
     if not prior_claim:

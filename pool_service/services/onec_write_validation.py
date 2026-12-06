@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 
 from .onec_write_connection import IDENT, ITEMS, UNITS, WriteError, guid, reference_filter
-from .onec_trade_tax import TRADE
+from .onec_trade_tax import TRADE, EXTRA_EXPENSES
 from .onec_trade_items import stock_item_key
 
 
@@ -14,6 +14,13 @@ ORDER = "Document_ЗаказПоставщику"
 TRANSFER = "Document_ПеремещениеЗапасов"
 STOCK_ROWS = {"Запасы": ["Номенклатура_Key", "Количество"]}
 PROFILES = {
+    EXTRA_EXPENSES: {
+        "fields": ["Организация_Key", "Контрагент_Key", "ВалютаДокумента_Key", "НалогообложениеНДС"],
+        "tables": {
+            "Расходы": ["Номенклатура_Key", "Количество", "Цена", "ЕдиницаИзмерения", "СтавкаНДС_Key", "СуммаНДС", "Сумма", "Всего"],
+            "Запасы": ["Номенклатура_Key", "Количество", "ДокументПоступления", "ДокументПоступления_Type", "СуммаРасходов", "СуммаРасходовБезНДС"],
+        },
+    },
     **{entity: {"fields": ["Организация_Key", "Контрагент_Key", "ВалютаДокумента_Key", "ВидОперации", "НалогообложениеНДС"],
                 "tables": {"Запасы": ["Количество", "Цена", "ЕдиницаИзмерения", "СтавкаНДС_Key", "СуммаНДС", "Сумма", "Всего"]}}
        for entity in TRADE},
@@ -77,11 +84,12 @@ def _qualified(writer, value):
 def _link_target(writer, owner_type, field):
     # EDM v3 associations on the declared table-row or header type override UNF fallbacks.
     order_stock_row = _qualified(writer, owner_type)
-    if field == "СтавкаНДС_Key" and order_stock_row in {f"StandardODATA.{entity}_Запасы_RowType" for entity in TRADE}:
+    expense_row = order_stock_row in {f"StandardODATA.{EXTRA_EXPENSES}_{table}_RowType" for table in ("Запасы", "Расходы")}
+    if expense_row or (field == "СтавкаНДС_Key" and order_stock_row in {f"StandardODATA.{entity}_Запасы_RowType" for entity in TRADE}):
         # Fresh can expose the association on the standalone table part only.
-        navigation = (writer.edm_navigations.get((order_stock_row, "СтавкаНДС"))
-                      or writer.edm_navigations.get((order_stock_row.removesuffix("_RowType"), "СтавкаНДС")))
-        declared = "StandardODATA.Catalog_СтавкиНДС"
+        navigation = (writer.edm_navigations.get((order_stock_row, field.removesuffix("_Key")))
+                      or writer.edm_navigations.get((order_stock_row.removesuffix("_RowType"), field.removesuffix("_Key"))))
+        declared = "StandardODATA.Catalog_СтавкиНДС" if field == "СтавкаНДС_Key" else None
     else:
         navigation = writer.edm_navigations.get((owner_type, field.removesuffix("_Key")))
         declared = None
@@ -95,7 +103,7 @@ def _link_target(writer, owner_type, field):
         if len(entities) == 1:
             return entities[0]
         if (not entities and field == "ВалютаДокумента_Key"
-                and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in TRADE}
+                and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in TRADE | {EXTRA_EXPENSES}}
                 and target_type == "StandardODATA.Catalog_Валюты"):
             # checked_ref still requires live proof cached by resolve_currency.
             return "Catalog_Валюты"
@@ -126,7 +134,10 @@ def validate_links(writer, owner_type, field_types, fields):
     for field, value in fields.items():
         if field.endswith("_Type"):
             name = field[:-5]
-            if not isinstance(value, str) or not value.startswith("StandardODATA.Catalog_") or not fields.get(name):
+            receipt_link = (field == "ДокументПоступления_Type"
+                            and _qualified(writer, owner_type) == f"StandardODATA.{EXTRA_EXPENSES}_Запасы_RowType"
+                            and value == "StandardODATA.Document_ПриходнаяНакладная")
+            if not isinstance(value, str) or (not value.startswith("StandardODATA.Catalog_") and not receipt_link) or not fields.get(name):
                 raise WriteError("У составной ссылки укажите вид и значение из 1С.")
             checked_ref(writer, value.partition(".")[2], fields[name])
         elif field_types.get(field) == "Edm.Guid" or field.endswith("_Key"):
