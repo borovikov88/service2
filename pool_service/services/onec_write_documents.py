@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from .onec_write_connection import IDENT, ITEMS, WriteError, guid, text_filter
 from .onec_write_validation import checked_ref, require_profile, validate_links
-from .onec_trade_tax import TRADE, SALES, complete_trade
+from .onec_trade_tax import TRADE, SALES, EXTRA_EXPENSES, FINANCIAL_DOCUMENTS, complete_trade
 from .onec_trade_items import stock_item_fields
 
 
@@ -61,7 +61,8 @@ def scalar(field, dtype, value, writer):
             except ValueError:
                 raise WriteError("Дата реквизита должна быть в формате ISO.") from None
             return parsed.isoformat()
-        if field.endswith("_Type") and (not value.startswith("StandardODATA.Catalog_")
+        receipt_type = field == "ДокументПоступления_Type" and value == "StandardODATA.Document_ПриходнаяНакладная"
+        if field.endswith("_Type") and ((not value.startswith("StandardODATA.Catalog_") and not receipt_type)
                                        or value.partition(".")[2] not in writer.entities):
             raise WriteError("Для составной ссылки требуется опубликованный справочник.")
         return value
@@ -156,6 +157,8 @@ def _friendly_order(writer, intent, supplier, columns):
 
 
 def document_payload(writer, entity, intent, key, submitted_at):
+    if entity != EXTRA_EXPENSES and ("purchase_receipts" in intent or "allocation_method" in intent):
+        raise WriteError("Приобретения и способ распределения применимы только к дополнительным расходам.")
     types = writer.schema(entity, ("Posted",)).field_types
     body = _typed_row(writer, types, intent.get("fields", {}))
     tables = intent.get("tables", {})
@@ -186,14 +189,15 @@ def document_payload(writer, entity, intent, key, submitted_at):
     if intent.get("details"):
         dedicated["Комментарий"] = intent["details"]
     if intent.get("lines"):
-        if entity not in TRADE:
+        if entity not in FINANCIAL_DOCUMENTS:
             raise WriteError("Для этого вида документа укажите табличные части по опубликованной схеме.")
-        columns = complex_fields(writer, types.get("Запасы", ""))
-        dedicated["Запасы"] = _friendly_order(writer, intent, None if entity in SALES else dedicated.get("Контрагент_Key") or body.get("Контрагент_Key"), columns)
-        if any(not row.keys() <= columns.keys() for row in dedicated["Запасы"]):
+        table = "Расходы" if entity == EXTRA_EXPENSES else "Запасы"
+        columns = complex_fields(writer, types.get(table, ""))
+        dedicated[table] = _friendly_order(writer, intent, None if entity in SALES else dedicated.get("Контрагент_Key") or body.get("Контрагент_Key"), columns)
+        if any(not row.keys() <= columns.keys() for row in dedicated[table]):
             raise WriteError("Колонки заказа отличаются от ожидаемых. Используйте табличные части по схеме 1С.")
-        if any("Цена" in row for row in dedicated["Запасы"]):
-            if any("Цена" not in row for row in dedicated["Запасы"]):
+        if any("Цена" in row for row in dedicated[table]):
+            if any("Цена" not in row for row in dedicated[table]):
                 raise WriteError("Укажите цену каждой позиции заказа. Для бесплатной позиции укажите 0.")
 
     if body.keys() & dedicated.keys():
@@ -215,6 +219,9 @@ def document_payload(writer, entity, intent, key, submitted_at):
         local_time = timezone.localtime(submitted_at, accounting_zone)
         body["Date"] = local_time.replace(microsecond=0, tzinfo=None).isoformat()
     complete_trade(writer, entity, body, intent)
+    if entity == EXTRA_EXPENSES:
+        from .onec_additional_expenses import complete_expenses
+        complete_expenses(writer, body, intent)
     require_profile(entity, body)
     for name, value in list(body.items()):
         if not isinstance(value, list):
