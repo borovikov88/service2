@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from .onec_write_connection import ITEMS, UNITS, WriteError, fingerprint, guid, reference_filter, text_filter
 from .onec_trade_tax import money, number
+from pool_service.finance_imports.odata_crm_orders import _currency_codes
 
 PRICE_SETTING = "Document_УстановкаЦенНоменклатуры"
 PRICE_TYPES = "Catalog_ВидыЦен"
@@ -25,6 +26,8 @@ def check_price_source_scope(writer, key):
 
 
 def _price_type(writer, hint, currency):
+    if writer.schema(PRICE_TYPES, PRICE_OPTIONS).field_types["ВалютаЦены_Key"] != "Edm.Guid":
+        raise WriteError("Вид цены не содержит ожидаемую ссылку валюты.")
     try:
         key = guid(hint)
     except WriteError:
@@ -42,8 +45,25 @@ def _price_type(writer, hint, currency):
     return row
 
 
+def _currency(writer, key):
+    entity = "Catalog_Валюты"
+    if entity in writer.entities:
+        # A published-but-denied/deleted currency never falls back to configuration.
+        currency = writer.active(entity, ["Description"], reference_filter("Ref_Key", key))
+        if not currency or guid(currency["Ref_Key"]) != key:
+            raise WriteError("Валюта поступления отсутствует или недоступна.")
+        writer.resolved[(entity, key)] = currency["Description"]
+        return "live_currency_card"
+    if _currency_codes(writer.config).get(key) != "RUB":
+        raise WriteError("Валюта поступления не подтверждена: справочник валют не опубликован и нет действующей рублёвой привязки этого источника.")
+    writer.resolved[(entity, key)] = "RUB"
+    return "configured_source_binding"
+
+
 def _source(writer, key, date):
     fields = ["Number", "Date", "Posted", "Организация_Key", "ВалютаДокумента_Key", "СуммаВключаетНДС", "Запасы"]
+    if writer.schema(RECEIPT, fields).field_types["ВалютаДокумента_Key"] != "Edm.Guid":
+        raise WriteError("Поступление не содержит ожидаемую ссылку валюты.")
     source = writer.active(RECEIPT, fields, reference_filter("Ref_Key", key))
     if not source or guid(source["Ref_Key"]) != key or source["Posted"] is not True:
         raise WriteError("Для установки цен выберите проведённое поступление без пометки удаления.")
@@ -82,7 +102,7 @@ def complete_prices(writer, body, intent):
         raise WriteError("Выбранная организация не совпадает с организацией поступления.")
     checked_ref(writer, "Catalog_Организации", org)
     currency = guid(source["ВалютаДокумента_Key"])
-    checked_ref(writer, "Catalog_Валюты", currency)
+    currency_proof = _currency(writer, currency)
     kind = _price_type(writer, spec["price_type"], currency)
     type_key = guid(kind["Ref_Key"])
     writer.resolved[(PRICE_TYPES, type_key)] = kind["Description"]
@@ -139,7 +159,7 @@ def complete_prices(writer, body, intent):
     body.update(ДокументОснование=spec["purchase_receipt"], ДокументОснование_Type="StandardODATA." + RECEIPT, Запасы=rows)
     writer.price_source_digest = fingerprint(json.dumps({
         "receipt": spec["purchase_receipt"], "organization": org, "date": source["Date"],
-        "price_includes_vat": source["СуммаВключаетНДС"], "kind": kind, "rows": evidence,
+        "price_includes_vat": source["СуммаВключаетНДС"], "currency_proof": currency_proof, "kind": kind, "rows": evidence,
     }, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
 
 

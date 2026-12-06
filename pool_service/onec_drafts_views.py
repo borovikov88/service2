@@ -95,7 +95,7 @@ SCHEMAS = {
                           "markup_percent": {**NUMBER, "description": "Только для markup: наценка от 0 до 10000 процентов."},
                           "prices": {"type": "array", "minItems": 1, "maxItems": 100,
                               "items": _obj({"source_line": {"type": "integer", "minimum": 1, "maximum": 1000000}, "price": NUMBER}, ["source_line", "price"]),
-                              "description": "Только для explicit: цена каждой товарной строки поступления, в валюте и режиме НДС выбранного вида цены."},
+                              "description": "Только для explicit: цена каждой товарной строки поступления с точностью до копейки, в валюте и режиме НДС выбранного вида цены."},
                       }, ["purchase_receipt", "price_type", "method"]),
                       "purchase_receipts": {"type": "array", "minItems": 1, "maxItems": 10,
                           "items": {"type": "string", "format": "uuid"},

@@ -12,7 +12,7 @@ from pool_service.services.onec_draft_intent import InvalidIntent, document_inte
 from pool_service.services.onec_price_setting import PRICE_SETTING, PRICE_TYPES, RECEIPT, verify_price_source
 from pool_service.services.onec_write_connection import FreshWriter, WriteError
 from pool_service.services.onec_write_documents import document_payload, entity_for
-from pool_service.tests.test_onec_writes import BASE, SCHEMA, CAT, DOC, LINE, ORDER, ITEMS, UNITS, FreshEndpoint, G, S, B, N, xml_schema
+from pool_service.tests.test_onec_writes import BASE, SCHEMA, CAT, DOC, LINE, ORDER, ITEMS, UNITS, CURRENCY, FreshEndpoint, G, S, B, N, xml_schema
 from pool_service.tests import test_onec_chat_identity as chat_tests
 
 PRICE_ROW = PRICE_SETTING + "_Запасы_RowType"
@@ -39,6 +39,13 @@ def price_schema():
 
 
 class PriceFixture:
+    def configured_ruble_scope(self, **overrides):
+        values = {"ONEC_ODATA_BASE_URL": BASE, "ONEC_ODATA_USERNAME": "test", "ONEC_ODATA_PASSWORD": "test",
+                  "ONEC_ODATA_ORGANIZATION_GUIDS": [self.fresh.organ],
+                  "ONEC_ODATA_PAYROLL_CURRENCY_CODE": "RUB", "ONEC_ODATA_PAYROLL_CURRENCY_GUID": self.fresh.currency,
+                  "ONEC_ODATA_PAYROLL_AUTO_COVERAGE_GUIDS": self.fresh.organ}
+        return override_settings(**{**values, **overrides})
+
     def install_schema(self):
         self.enterContext(patch.dict(SCHEMA, {
             PRICE_SETTING: {**{k: v for k, v in DOC.items() if k != "Организация_Key"}, "Автор_Key": G,
@@ -110,8 +117,8 @@ class PriceSettingTests(PriceFixture, SimpleTestCase):
         spec.update(method="markup", markup_percent="12.5")
         self.assertEqual([r["Цена"] for r in self.compile()["Запасы"]], ["137.25", "13.50"])
         spec.pop("markup_percent")
-        spec.update(method="explicit", prices=[{"source_line": 1, "price": "150.123456"}, {"source_line": 2, "price": "0"}])
-        self.assertEqual([r["Цена"] for r in self.compile()["Запасы"]], ["150.123456", "0"])
+        spec.update(method="explicit", prices=[{"source_line": 1, "price": "150.12"}, {"source_line": 2, "price": "0"}])
+        self.assertEqual([r["Цена"] for r in self.compile()["Запасы"]], ["150.12", "0"])
 
     def test_price_kind_by_ref_and_explicit_organization_match(self):
         self.args["price_setting"]["price_type"] = self.kind
@@ -179,6 +186,26 @@ class PriceSettingTests(PriceFixture, SimpleTestCase):
                     self.compile()
             row[key] = old
 
+    def test_unpublished_currency_uses_only_existing_exact_source_binding(self):
+        self.writer.entities.pop(CURRENCY)
+        with self.configured_ruble_scope():
+            self.assertEqual(self.compile()["Запасы"][0]["Валюта_Key"], self.fresh.currency)
+        for overrides in ({"ONEC_ODATA_BASE_URL": BASE.replace("example", "other-example")},
+                          {"ONEC_ODATA_ORGANIZATION_GUIDS": [self.fresh.organ, str(uuid4())]},
+                          {"ONEC_ODATA_PAYROLL_AUTO_COVERAGE_GUIDS": ""},
+                          {"ONEC_ODATA_PAYROLL_CURRENCY_CODE": "USD"},
+                          {"ONEC_ODATA_PAYROLL_CURRENCY_GUID": str(uuid4())}):
+            with self.subTest(overrides=overrides), self.configured_ruble_scope(**overrides), self.assertRaises(WriteError):
+                self.compile()
+
+    def test_published_currency_rechecked_without_configuration_fallback(self):
+        body = self.compile()
+        self.fresh.objects[CURRENCY][0]["DeletionMark"] = True
+        with self.configured_ruble_scope(), patch("pool_service.services.onec_price_setting._currency_codes") as binding:
+            with self.assertRaises(WriteError):
+                verify_price_source(self.writer, body, document_intent(self.args), self.writer.price_source_digest)
+            binding.assert_not_called()
+
     def test_no_manual_tables_or_header_basis_injection(self):
         for extra in ({"lines": [{"item": "Любой", "quantity": "1"}]},
                       {"tables": {"Запасы": [{"Номенклатура_Key": self.goods[0], "Цена": "1"}]}},
@@ -197,6 +224,7 @@ class PriceSettingTests(PriceFixture, SimpleTestCase):
         for extra in ({"method": "other"}, {"method": "markup"}, {"markup_percent": "5"},
                       {"method": "markup", "markup_percent": "-1"}, {"method": "markup", "markup_percent": "10001"},
                       {"method": "explicit", "prices": []},
+                      {"method": "explicit", "prices": [{"source_line": 1, "price": "1.001"}]},
                       {"method": "explicit", "prices": [{"source_line": True, "price": "1"}]},
                       {"method": "explicit", "prices": [{"source_line": 1, "price": "1"}] * 2}):
             with self.subTest(extra=extra), self.assertRaises((InvalidIntent, WriteError)):
@@ -308,3 +336,24 @@ class PriceSettingMcpTests(PriceFixture, TestCase):
         spec = tool["inputSchema"]["properties"]["price_setting"]
         self.assertEqual(spec["required"], ["purchase_receipt", "price_type", "method"])
         self.assertEqual(spec["properties"]["method"]["enum"], ["receipt", "markup", "explicit"])
+
+    def test_mcp_without_currency_collection_uses_existing_ruble_binding(self):
+        self.confirm()
+        schema = {key: value for key, value in SCHEMA.items() if key != CURRENCY}
+        with patch.dict(SCHEMA, schema, clear=True), self.configured_ruble_scope():
+            result = self.call("create_1c_document", self.args)
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual(result["structuredContent"]["results"][0]["prices"][0]["currency_ref"], self.fresh.currency)
+        self.assertEqual(len(self.fresh.posts), 1)
+
+    def test_unattempted_old_snapshot_cannot_skip_source_validation(self):
+        self.confirm()
+        from pool_service.services import onec_write_requests as writes
+        snapshot = writes._document_snapshot
+        def old(*args, **kwargs):
+            result = snapshot(*args, **kwargs)
+            args[0].document_snapshot.pop("price_version")
+            return result
+        with patch.object(writes, "_document_snapshot", side_effect=old):
+            self.assertTrue(self.call("create_1c_document", self.args)["isError"])
+        self.assertFalse(self.fresh.posts)

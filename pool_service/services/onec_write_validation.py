@@ -112,10 +112,12 @@ def _link_target(writer, owner_type, field):
         entities = [entity for entity, schema in writer.entities.items() if schema.entity_type == target_type]
         if len(entities) == 1:
             return entities[0]
-        if (not entities and field == "ВалютаДокумента_Key"
-                and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in TRADE | {EXTRA_EXPENSES}}
+        currency_link = (field == "ВалютаДокумента_Key"
+                        and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in TRADE | {EXTRA_EXPENSES}})
+        price_currency = price_row and field == "Валюта_Key"
+        if (not entities and (currency_link or price_currency)
                 and target_type == "StandardODATA.Catalog_Валюты"):
-            # checked_ref still requires live proof cached by resolve_currency.
+            # checked_ref requires a proof cached by the currency compiler.
             return "Catalog_Валюты"
         return None
     return KNOWN_REFERENCES.get(field)

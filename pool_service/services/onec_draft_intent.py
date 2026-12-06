@@ -70,7 +70,10 @@ def document_intent(value):
                 _fields(entry, ("source_line", "price"))
                 if type(entry["source_line"]) is not int or not 1 <= entry["source_line"] <= 1000000:
                     raise InvalidIntent("source_line — положительный номер строки поступления.")
-                out["prices"].append({"source_line": entry["source_line"], "price": _number(entry["price"], zero_allowed=True)})
+                price = _number(entry["price"], zero_allowed=True)
+                if Decimal(price).as_tuple().exponent < -2:
+                    raise InvalidIntent("Новая цена должна быть указана с точностью до копейки.")
+                out["prices"].append({"source_line": entry["source_line"], "price": price})
             if len({entry["source_line"] for entry in out["prices"]}) != len(out["prices"]):
                 raise InvalidIntent("Номер строки в новых ценах нельзя указывать дважды.")
         intent["price_setting"] = out
