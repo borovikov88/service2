@@ -8,12 +8,18 @@ from django.conf import settings
 from .onec_write_connection import IDENT, ITEMS, UNITS, WriteError, guid, reference_filter
 from .onec_trade_tax import TRADE, EXTRA_EXPENSES
 from .onec_trade_items import stock_item_key
+from .onec_price_setting import PRICE_SETTING
 
 
 ORDER = "Document_ЗаказПоставщику"
 TRANSFER = "Document_ПеремещениеЗапасов"
 STOCK_ROWS = {"Запасы": ["Номенклатура_Key", "Количество"]}
 PROFILES = {
+    PRICE_SETTING: {
+        "fields": ["ДокументОснование", "ДокументОснование_Type"],
+        "tables": {"Запасы": ["Номенклатура_Key", "ВидЦены_Key", "Валюта_Key", "Цена",
+                              "ЕдиницаИзмерения", "ЕдиницаИзмерения_Type", "ЕдиницаИзмеренияЦены", "ЕдиницаИзмеренияЦены_Type"]},
+    },
     EXTRA_EXPENSES: {
         "fields": ["Организация_Key", "Контрагент_Key", "ВалютаДокумента_Key", "НалогообложениеНДС"],
         "tables": {
@@ -85,11 +91,15 @@ def _link_target(writer, owner_type, field):
     # EDM v3 associations on the declared table-row or header type override UNF fallbacks.
     order_stock_row = _qualified(writer, owner_type)
     expense_row = order_stock_row in {f"StandardODATA.{EXTRA_EXPENSES}_{table}_RowType" for table in ("Запасы", "Расходы")}
-    if expense_row or (field == "СтавкаНДС_Key" and order_stock_row in {f"StandardODATA.{entity}_Запасы_RowType" for entity in TRADE}):
+    price_row = order_stock_row == f"StandardODATA.{PRICE_SETTING}_Запасы_RowType"
+    if expense_row or price_row or (field == "СтавкаНДС_Key" and order_stock_row in {f"StandardODATA.{entity}_Запасы_RowType" for entity in TRADE}):
         # Fresh can expose the association on the standalone table part only.
         navigation = (writer.edm_navigations.get((order_stock_row, field.removesuffix("_Key")))
                       or writer.edm_navigations.get((order_stock_row.removesuffix("_RowType"), field.removesuffix("_Key"))))
         declared = "StandardODATA.Catalog_СтавкиНДС" if field == "СтавкаНДС_Key" else None
+        if price_row:
+            declared = {"ВидЦены_Key": "StandardODATA.Catalog_ВидыЦен", "Валюта_Key": "StandardODATA.Catalog_Валюты",
+                        "Характеристика_Key": "StandardODATA.Catalog_ХарактеристикиНоменклатуры"}.get(field)
     else:
         navigation = writer.edm_navigations.get((owner_type, field.removesuffix("_Key")))
         declared = None
@@ -102,10 +112,12 @@ def _link_target(writer, owner_type, field):
         entities = [entity for entity, schema in writer.entities.items() if schema.entity_type == target_type]
         if len(entities) == 1:
             return entities[0]
-        if (not entities and field == "ВалютаДокумента_Key"
-                and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in TRADE | {EXTRA_EXPENSES}}
+        currency_link = (field == "ВалютаДокумента_Key"
+                        and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in TRADE | {EXTRA_EXPENSES}})
+        price_currency = price_row and field == "Валюта_Key"
+        if (not entities and (currency_link or price_currency)
                 and target_type == "StandardODATA.Catalog_Валюты"):
-            # checked_ref still requires live proof cached by resolve_currency.
+            # checked_ref requires a proof cached by the currency compiler.
             return "Catalog_Валюты"
         return None
     return KNOWN_REFERENCES.get(field)
@@ -137,7 +149,9 @@ def validate_links(writer, owner_type, field_types, fields):
             receipt_link = (field == "ДокументПоступления_Type"
                             and _qualified(writer, owner_type) == f"StandardODATA.{EXTRA_EXPENSES}_Запасы_RowType"
                             and value == "StandardODATA.Document_ПриходнаяНакладная")
-            if not isinstance(value, str) or (not value.startswith("StandardODATA.Catalog_") and not receipt_link) or not fields.get(name):
+            price_basis = (field == "ДокументОснование_Type" and _qualified(writer, owner_type) == "StandardODATA." + PRICE_SETTING
+                           and value == "StandardODATA.Document_ПриходнаяНакладная")
+            if not isinstance(value, str) or (not value.startswith("StandardODATA.Catalog_") and not receipt_link and not price_basis) or not fields.get(name):
                 raise WriteError("У составной ссылки укажите вид и значение из 1С.")
             checked_ref(writer, value.partition(".")[2], fields[name])
         elif field_types.get(field) == "Edm.Guid" or field.endswith("_Key"):

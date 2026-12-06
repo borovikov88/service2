@@ -18,6 +18,7 @@ from .onec_write_connection import (
 )
 from .onec_write_documents import AUTHOR, EMPTY_GUID, _scope_org, document_payload, entity_for
 from .onec_draft_intent import document_intent, nomenclature_intent
+from .onec_price_setting import PRICE_SETTING, check_price_source_scope, verify_price_source
 from pool_service.operations_mcp_auth import ONEC_DRAFTS, is_enabled, revalidate_authenticated_request
 
 
@@ -34,7 +35,10 @@ def _canonical_body(body, intent, *, matching_existing=False):
 
 def _plan_token(writer, body, intent):
     labels = sorted([entity, key, label] for (entity, key), label in writer.resolved.items())
-    return _intent_digest([_canonical_body(body, intent), labels])
+    plan = [_canonical_body(body, intent), labels]
+    if "price_setting" in intent:
+        plan.append(writer.price_source_digest)
+    return _intent_digest(plan)
 
 
 def review_plan(row, choices):
@@ -329,6 +333,17 @@ def _verify(writer, entity, fence, body, row, identity, status):
         compare_contents = False
         status = "exists" if fence.is_existing else "verified"
     receipt = _result(entity, remote, status, include_author=direct_document)
+    if entity == PRICE_SETTING:
+        if remote.get("ДокументОснование_Type") != "StandardODATA.Document_ПриходнаяНакладная":
+            raise WriteError("В установке цен изменён вид основания. Проверьте документ в 1С.")
+        check_price_source_scope(writer, remote["ДокументОснование"])
+        if compare_contents:
+            receipt["price_verification"] = "creation_fields"
+            receipt["purchase_receipt"] = remote["ДокументОснование"]
+            receipt["prices"] = [{"item_ref": line["Номенклатура_Key"], "price_type_ref": line["ВидЦены_Key"],
+                "currency_ref": line["Валюта_Key"], "price": str(line["Цена"]), "unit_ref": line["ЕдиницаИзмеренияЦены"],
+                **({"characteristic_ref": line["Характеристика_Key"]} if line.get("Характеристика_Key") else {})}
+                for line in remote["Запасы"]]
     from .onec_trade_tax import EXTRA_EXPENSES, FINANCIAL_DOCUMENTS
     table = "Расходы" if entity == EXTRA_EXPENSES else "Запасы"
     version = (row.document_snapshot or {}).get("expense_version" if entity == EXTRA_EXPENSES else "trade_version")
@@ -395,6 +410,8 @@ def _document_snapshot(row, writer, authenticated):
                 from .onec_trade_tax import EXTRA_EXPENSES
                 if entity == EXTRA_EXPENSES:
                     locked.document_snapshot["expense_version"] = 1
+                if entity == PRICE_SETTING:
+                    locked.document_snapshot.update(price_version=1, price_source_digest=writer.price_source_digest)
                 locked.save(update_fields=["document_snapshot"])
             snapshot = locked.document_snapshot
     row.document_snapshot = snapshot
@@ -408,6 +425,8 @@ def _document_snapshot(row, writer, authenticated):
         verify_author(writer, entity, str(row.confirmed_author))
     if "Организация_Key" in body:
         _scope_org(writer, body["Организация_Key"])
+    if entity == PRICE_SETTING:
+        check_price_source_scope(writer, body.get("ДокументОснование"))
     return entity, body
 
 
@@ -460,6 +479,11 @@ def _run_one(row, writer, source, position, authenticated=None):
         if direct_document and entity in TRADE and (row.document_snapshot or {}).get("trade_version") != 2:
             raise WriteError("Старый план документа не проверен новым расчётом НДС. Подготовьте новый запрос; запись не выполнялась.")
         require_complete_snapshot(entity, body)
+        if entity == PRICE_SETTING:
+            snapshot = row.document_snapshot or {}
+            if direct_document and (snapshot.get("price_version") != 1 or not snapshot.get("price_source_digest")):
+                raise WriteError("Старый план установки цен не проверен по поступлению. Подготовьте новый запрос; запись не выполнялась.")
+            verify_price_source(writer, body, source, snapshot.get("price_source_digest"))
         if entity == EXTRA_EXPENSES:
             if direct_document and (row.document_snapshot or {}).get("expense_version") != 1:
                 raise WriteError("Старый план дополнительных расходов не проверен. Подготовьте новый запрос; запись не выполнялась.")

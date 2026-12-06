@@ -45,8 +45,38 @@ def _line(value):
 
 
 def document_intent(value):
-    _fields(value, ("document_type",), ("organization", "counterparty", "source_number", "source_date", "lines", "details", "fields", "tables", "tax", "currency", "purchase_receipts", "allocation_method"))
+    _fields(value, ("document_type",), ("organization", "counterparty", "source_number", "source_date", "lines", "details", "fields", "tables", "tax", "currency", "purchase_receipts", "allocation_method", "price_setting"))
     intent = {"kind": "document", "document_type": _text(value["document_type"], 100)}
+    if "price_setting" in value:
+        spec = value["price_setting"]
+        _fields(spec, ("purchase_receipt", "price_type", "method"), ("markup_percent", "prices"))
+        from .onec_write_connection import guid
+        out = {"purchase_receipt": guid(_text(spec["purchase_receipt"], 36)),
+               "price_type": _text(spec["price_type"], 160)}
+        if spec["method"] not in ("receipt", "markup", "explicit"):
+            raise InvalidIntent("Способ заполнения цен: receipt, markup или explicit.")
+        out["method"] = spec["method"]
+        if ("markup_percent" in spec) != (spec["method"] == "markup") or ("prices" in spec) != (spec["method"] == "explicit"):
+            raise InvalidIntent("Для markup укажите только markup_percent, для explicit — только prices; для receipt они не нужны.")
+        if "markup_percent" in spec:
+            out["markup_percent"] = _number(spec["markup_percent"], zero_allowed=True)
+            if Decimal(out["markup_percent"]) > 10000:
+                raise InvalidIntent("Наценка должна быть от 0 до 10000 процентов.")
+        if "prices" in spec:
+            if not isinstance(spec["prices"], list) or not 1 <= len(spec["prices"]) <= 100:
+                raise InvalidIntent("Укажите новые цены для 1–100 товарных строк поступления.")
+            out["prices"] = []
+            for entry in spec["prices"]:
+                _fields(entry, ("source_line", "price"))
+                if type(entry["source_line"]) is not int or not 1 <= entry["source_line"] <= 1000000:
+                    raise InvalidIntent("source_line — положительный номер строки поступления.")
+                price = _number(entry["price"], zero_allowed=True)
+                if Decimal(price).as_tuple().exponent < -2:
+                    raise InvalidIntent("Новая цена должна быть указана с точностью до копейки.")
+                out["prices"].append({"source_line": entry["source_line"], "price": price})
+            if len({entry["source_line"] for entry in out["prices"]}) != len(out["prices"]):
+                raise InvalidIntent("Номер строки в новых ценах нельзя указывать дважды.")
+        intent["price_setting"] = out
     if "purchase_receipts" in value:
         from .onec_write_connection import guid
         refs = value["purchase_receipts"]
@@ -94,7 +124,7 @@ def document_intent(value):
         if sum(len(rows) for rows in output.values()) + len(lines) > 100:
             raise InvalidIntent("В одном документе допускается до 100 строк.")
         intent["tables"] = output
-    if not (lines or intent.get("details") or intent.get("fields") or intent.get("tables")):
+    if not (lines or intent.get("details") or intent.get("fields") or intent.get("tables") or intent.get("price_setting")):
         raise InvalidIntent("Добавьте строки документа или описание операции.")
     intent["lines"] = [_line(row) for row in lines]
     return intent
