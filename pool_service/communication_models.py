@@ -344,6 +344,12 @@ class ConversationMessage(models.Model):
     max_details = models.JSONField(default=dict, blank=True, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    @property
+    def is_avito_image(self):
+        return (self.direction == self.DIRECTION_IN and self.body == "[image]"
+                and self.conversation.connection_id == 4
+                and self.conversation.connection.channel.kind == "avito")
+
     class Meta:
         ordering = ["created_at", "id"]
         constraints = [

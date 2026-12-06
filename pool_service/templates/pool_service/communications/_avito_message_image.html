@@ -1,0 +1,5 @@
+{% url 'communication_avito_image' message.pk as image_url %}
+<button type="button" class="conversation-photo-button" data-conversation-photo aria-label="Открыть фото Авито">
+  <img class="rounded max-attachment-preview" loading="lazy" src="{{ image_url }}?org_id={{ org_id }}&amp;inline=1" alt="Фото Авито">
+</button>
+<a href="{{ image_url }}?org_id={{ org_id }}">Скачать фото</a>
