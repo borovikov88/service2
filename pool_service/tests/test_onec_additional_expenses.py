@@ -261,7 +261,7 @@ class AdditionalExpenseMcpTests(ExpenseFixture, TestCase):
         OrganizationAccess.objects.filter(user=self.actor, organization=self.org).delete()
         response = self.rpc("tools/call", {"name": "create_1c_document", "arguments": self.args,
                             "_meta": {"openai/session": "chat-a", "openai/subject": "person-a"}})
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 401)
         self.assertFalse(self.fresh.posts)
 
     def test_mismatched_written_allocation_blocks_retry(self):
