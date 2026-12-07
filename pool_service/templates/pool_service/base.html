@@ -874,6 +874,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="{% static 'assets/js/finance-offline.js' %}?v=d9863a3ccdf8"></script>
+  {% include 'pool_service/security/session_lock.html' %}
   
   <div class="modal fade global-photo-viewer" id="globalPhotoViewerModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-fullscreen">
@@ -1446,35 +1447,18 @@
     {% if security_quick_unlock_enabled and security_automatic_lock_enabled and request.resolver_match.url_name != 'security_unlock' %}
     (function () {
       const timeoutMs = Math.max(30, Number("{{ security_idle_timeout_seconds|default:300 }}") || 300) * 1000;
-      const lockUrl = "{% url 'security_lock' %}";
       let idleTimer = null;
       let lastActivity = Date.now();
       let locking = false;
 
-      const nextPath = () => `${window.location.pathname}${window.location.search || ""}`;
-
       async function lockSession() {
         if (locking || window.location.pathname.startsWith("/security/unlock/")) return;
         locking = true;
-        const body = new URLSearchParams();
-        body.set("next", nextPath());
-        body.set("automatic", "1");
         try {
-          const response = await fetch(lockUrl, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-              "X-CSRFToken": getCsrfToken(),
-              "X-Requested-With": "XMLHttpRequest",
-            },
-            body: body.toString(),
-          });
-          const data = await response.json().catch(() => null);
-          if (data && data.locked && data.unlock_url) {
-            window.location.assign(data.unlock_url);
-            return;
-          }
+          await window.RovikSession.lock();
+        } catch {
+          // A temporary network error must not discard the current editor.
+          idleTimer = window.setTimeout(lockSession, 10000);
         } finally {
           locking = false;
         }
@@ -1500,6 +1484,7 @@
       });
 
       resetIdleTimer();
+      window.addEventListener('rovik:session-unlocked', resetIdleTimer);
     })();
     {% endif %}
 

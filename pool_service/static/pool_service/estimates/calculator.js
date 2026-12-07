@@ -26,6 +26,7 @@ const stamp = value => new Date(value).toLocaleString('ru-RU', {dateStyle: 'shor
 let snapshot, selected = 'economy', projectId = null, revision = 0, loadedVersion = null, versions = [];
 let dirty = false, parametersDirty = false, sequence = 0, busy = false, timer, searchTimer, searchAbort;
 let rowBeingEdited = null, copyOnSave = false;
+let autosaveDue = false, autosavePaused = false;
 const currentOrg = root.dataset.organization;
 let scopeTarget, priceTarget, addRowTarget;
 let productImages = {};
@@ -103,6 +104,14 @@ function changed() {
   sequence++;
   status('Есть несохранённые изменения');
 }
+function resumeAutosave() {
+  autosavePaused = false;
+  $('#pe-autosave-status').textContent = 'Автосохранение изменений каждые 5 минут.';
+}
+function pauseAutosave() {
+  autosavePaused = true;
+  $('#pe-autosave-status').textContent = 'Автосохранение приостановлено. Правки остаются на странице. Проверьте сохранённые версии перед повторным сохранением.';
+}
 function inputs() {
   if (form.elements.height_mode.value === 'freeboard') {
     const depth = form.elements.depth_start.value, board = form.elements.freeboard.value;
@@ -127,17 +136,23 @@ function rememberLocation() {
   history.replaceState(null, '', url);
 }
 async function api(data, signal) {
-  const response = await fetch(root.dataset.api, {
-    method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': $('[name=csrfmiddlewaretoken]').value},
+  try {
+  const response = await (window.RovikSession?.fetch || window.fetch.bind(window))(root.dataset.api, {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': $('[name=csrfmiddlewaretoken]').value, 'X-Requested-With': 'XMLHttpRequest'},
     credentials: 'same-origin', body: JSON.stringify({organization: currentOrg, ...data}), signal,
   });
   let result;
   try { result = await response.json(); } catch { throw new Error('Сессия закончилась или сервер недоступен. Правки остаются на странице; сохраните после восстановления доступа.'); }
   if (!response.ok) throw new Error(result.error || 'Не удалось выполнить действие.');
   return result;
+  } catch (error) {
+    // Any save (including manual) can commit before its response is lost.
+    if (data.action === 'save') pauseAutosave();
+    throw error;
+  }
 }
 async function read(data, signal) {
-  const response = await fetch(`${root.dataset.api}?${new URLSearchParams({organization: currentOrg, ...data})}`, {credentials: 'same-origin', signal});
+  const response = await (window.RovikSession?.fetch || window.fetch.bind(window))(`${root.dataset.api}?${new URLSearchParams({organization: currentOrg, ...data})}`, {credentials: 'same-origin', headers: {'X-Requested-With': 'XMLHttpRequest'}, signal});
   if (!response.ok) throw new Error('Расчёт недоступен или сессия закончилась.');
   return response.json();
 }
@@ -148,7 +163,10 @@ async function run(action) {
   const disabled = [...root.querySelectorAll('button,input,select,textarea')].map(el => [el, el.disabled]);
   disabled.forEach(([el]) => { el.disabled = true; });
   try { await action(); return true; } catch (error) { status(error.message, true); return false; }
-  finally { disabled.forEach(([el, was]) => { el.disabled = was; }); busy = false; }
+  finally {
+    disabled.forEach(([el, was]) => { el.disabled = was; }); busy = false;
+    if (autosaveDue) setTimeout(autosave, 0);
+  }
 }
 function rowLayout(variant) {
   return JSON.stringify(variant.blocks.map(b => [b.id, b.excluded, b.rows.map(r => [r.id, r.excluded, r.kind])]));
@@ -276,7 +294,7 @@ async function loadProject(id, version = '') {
     clearTimeout(timer); sequence++;
     const data = await read({id, version});
     snapshot = data.snapshot; showCatalogStatus({}); projectId = data.id; revision = data.revision; loadedVersion = data.loaded_version; versions = data.versions;
-    dirty = false; fillParameters(); renderEditor(); renderHistory(); rememberLocation();
+    dirty = false; resumeAutosave(); fillParameters(); renderEditor(); renderHistory(); rememberLocation();
     $('#pe-projects-dialog').close();
     status(`Открыта версия ${loadedVersion}. Изменения сохранятся новой версией.`);
     loadMissingImages(snapshot);
@@ -291,7 +309,7 @@ async function generateNew() {
     const generated = await api({action: 'generate', inputs: values});
     snapshot = generated.snapshot; showCatalogStatus(generated);
     projectId = null; revision = 0; loadedVersion = null; versions = []; selected = 'economy';
-    dirty = false; parametersDirty = false;
+    dirty = false; parametersDirty = false; resumeAutosave();
     renderEditor(); renderHistory(); rememberLocation(); status(generated.catalog_error || `Расчёт подготовлен. Подобрано товаров: ${generated.selected_count || 0}. Проверьте комплектацию и сохраните версию.`, Boolean(generated.catalog_error));
   });
 }
@@ -616,10 +634,42 @@ $('#pe-save-form').addEventListener('submit', async event => {
     clearTimeout(timer); sequence++;
     const data = await api({action: 'save', snapshot, id: copyOnSave ? null : projectId, expected_revision: copyOnSave ? 0 : revision, note});
     snapshot = data.snapshot; showCatalogStatus({}); projectId = data.id; revision = data.revision; loadedVersion = data.loaded_version; versions = data.versions;
-    dirty = false; renderEditor(); renderHistory(); rememberLocation();
+    dirty = false; resumeAutosave(); renderEditor(); renderHistory(); rememberLocation();
     $('#pe-save-dialog').close(); event.target.reset(); status(`Версия ${revision} сохранена. Предыдущие версии не изменены.`);
   });
 });
+
+async function autosave() {
+  if (autosavePaused) { autosaveDue = false; return; }
+  if (!autosaveDue || busy) return;
+  if (!dirty) { autosaveDue = false; return; }
+  // Dialog choices and incomplete fields belong to the user, not the timer.
+  if (root.querySelector('dialog[open]') || priceTarget) return;
+  if (root.contains(document.activeElement)) document.activeElement.blur();
+  if (root.querySelector('dialog[open]') || priceTarget || busy) return;
+  if (!form.checkValidity() || [...$('#pe-blocks').querySelectorAll('input')].some(el => !el.checkValidity())) {
+    $('#pe-autosave-status').textContent = 'Автосохранение ожидает корректного заполнения полей. Правки остаются на странице.';
+    return;
+  }
+  const values = inputs(); // Read before run() disables the fields.
+  autosaveDue = false;
+  $('#pe-autosave-status').textContent = 'Автосохранение…';
+  const saved = await run(async () => {
+    clearTimeout(timer); sequence++;
+    let current = snapshot;
+    if (parametersDirty || !current) current = (await api({action: current ? 'recalculate' : 'generate', snapshot: current, inputs: values})).snapshot;
+    const data = await api({action: 'save', snapshot: current, id: projectId, expected_revision: revision, note: 'Автосохранение'});
+    snapshot = data.snapshot; projectId = data.id; revision = data.revision; loadedVersion = data.loaded_version; versions = data.versions;
+    dirty = false; fillParameters(); renderEditor(); renderHistory(); rememberLocation();
+    status(`Версия ${revision} сохранена автоматически.`);
+  });
+  if (saved) $('#pe-autosave-status').textContent = `Автосохранено в ${new Date().toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'})}. Интервал — 5 минут.`;
+  else pauseAutosave();
+}
+setInterval(() => { autosaveDue = true; autosave(); }, 5 * 60 * 1000);
+root.addEventListener('close', () => { if (autosaveDue) setTimeout(autosave, 0); }, true);
+root.addEventListener('change', () => { if (autosaveDue) setTimeout(autosave, 0); });
+
 async function searchProjects() {
   searchAbort?.abort(); searchAbort = new AbortController();
   const q = $('#pe-project-search').value;
@@ -691,7 +741,7 @@ root.addEventListener('click', async event => {
       if (parametersDirty || !current) current = (await api({action: current ? 'recalculate' : 'generate', snapshot: current, inputs: values})).snapshot;
       const data = await api({action: 'save', snapshot: current, id: projectId, expected_revision: revision, note: 'Сохранено перед новым расчётом'});
       snapshot = data.snapshot; projectId = data.id; revision = data.revision; loadedVersion = data.loaded_version; versions = data.versions;
-      dirty = false; parametersDirty = false; renderEditor(); renderHistory(); rememberLocation();
+      dirty = false; parametersDirty = false; resumeAutosave(); renderEditor(); renderHistory(); rememberLocation();
     });
     if (!saved) return;
   }
@@ -808,7 +858,7 @@ installDocuments(root,{
   clearTimeout(timer);sequence++;
   const data=await api({action:'save',snapshot:candidate,id:projectId,expected_revision:revision,note:'Документы для клиента',for_documents:true});
   snapshot=data.snapshot;projectId=data.id;revision=data.revision;loadedVersion=data.loaded_version;versions=data.versions;
-  dirty=false;renderEditor();renderHistory();rememberLocation();status(`Документы подготовлены по сохранённой версии ${loadedVersion}.`);
+  dirty=false;resumeAutosave();renderEditor();renderHistory();rememberLocation();status(`Документы подготовлены по сохранённой версии ${loadedVersion}.`);
   return data;
  }
 });

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth.hashers import check_password
-from django.contrib.auth.models import User
+from django.contrib.auth.models import AnonymousUser, User
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -99,39 +99,33 @@ class SessionSecurityTests(TestCase):
         self.profile.refresh_from_db()
         self.assertFalse(self.profile.automatic_lock_disabled)
 
-    def test_only_management_finance_roles_can_configure_automatic_lock(self):
-        for role in ("owner", "admin", "accountant"):
-            self.grant_automatic_lock_control(role=role)
-        self.assertTrue(can_configure_automatic_lock(self.user))
-
-        manager = User.objects.create_user(username="security-manager", password="pass")
-        organization = Organization.objects.create(name="Security manager organization")
-        OrganizationAccess.objects.create(user=manager, organization=organization, role="manager")
-        self.assertFalse(can_configure_automatic_lock(manager))
-
-        superuser = User.objects.create_superuser(username="security-superuser", password="pass")
-        self.assertTrue(can_configure_automatic_lock(superuser))
-
-    def test_ineligible_user_cannot_view_or_change_automatic_lock_preference(self):
-        self.grant_automatic_lock_control(role="manager")
-        self.client.force_login(self.user)
-
-        response = self.client.get(reverse("profile"))
-
-        self.assertNotContains(response, "Отключить автоматическую блокировку")
-        response = self.client.post(
-            reverse("profile"),
-            {
-                "automatic_lock_settings": "1",
-                "automatic_lock_disabled": "1",
-            },
-        )
-        self.assertEqual(response.status_code, 403)
-        self.profile.refresh_from_db()
-        self.assertFalse(self.profile.automatic_lock_disabled)
+    def test_all_users_control_only_their_own_automatic_lock_preference(self):
+        other = User.objects.create_user(username="other-security-user")
+        other_profile, _ = Profile.objects.get_or_create(user=other)
+        for role in (None, "owner", "admin", "accountant", "manager", "service", "installer"):
+            with self.subTest(role=role):
+                OrganizationAccess.objects.filter(user=self.user).delete()
+                if role:
+                    self.grant_automatic_lock_control(role=role)
+                self.client.force_login(self.user)
+                self.assertTrue(can_configure_automatic_lock(self.user))
+                self.assertContains(self.client.get(reverse("profile")), "Отключить автоматическую блокировку")
+                response = self.client.post(reverse("profile"), {
+                    "automatic_lock_settings": "1", "automatic_lock_disabled": "1", "user_id": other.pk,
+                })
+                self.assertEqual(response.status_code, 302)
+                self.profile.refresh_from_db()
+                other_profile.refresh_from_db()
+                self.assertTrue(self.profile.automatic_lock_disabled)
+                self.assertFalse(other_profile.automatic_lock_disabled)
+                self.client.post(reverse("profile"), {"automatic_lock_settings": "1"})
+                self.profile.refresh_from_db()
+                self.assertFalse(self.profile.automatic_lock_disabled)
+        self.assertFalse(can_configure_automatic_lock(AnonymousUser()))
+        self.assertFalse(can_configure_automatic_lock(None))
 
     def test_automatic_lock_preference_skips_idle_middleware_and_client_timer(self):
-        self.grant_automatic_lock_control()
+        self.grant_automatic_lock_control(role="manager")
         self.profile.automatic_lock_disabled = True
         self.profile.save(update_fields=["automatic_lock_disabled"])
         set_security_pin(self.profile, "1234")
@@ -146,6 +140,7 @@ class SessionSecurityTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(self.client.session.get(SESSION_LOCKED_KEY))
         self.assertNotContains(response, "const timeoutMs =")
+        self.assertContains(response, 'id="session-lock-dialog"')
 
         another_session = Client()
         another_session.force_login(self.user)
@@ -177,7 +172,7 @@ class SessionSecurityTests(TestCase):
         self.assertTrue(self.client.session.get(SESSION_LOCKED_KEY))
 
     def test_automatic_lock_endpoint_skips_lock_for_eligible_disabled_user(self):
-        self.grant_automatic_lock_control()
+        self.grant_automatic_lock_control(role="service")
         self.profile.automatic_lock_disabled = True
         self.profile.save(update_fields=["automatic_lock_disabled"])
         set_security_pin(self.profile, "1234")
@@ -242,6 +237,7 @@ class SessionSecurityTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["redirect_url"], reverse("profile"))
+        self.assertEqual(response.json()["user_id"], self.user.pk)
         self.assertFalse(self.client.session.get(SESSION_LOCKED_KEY))
 
     def test_ajax_wrong_pin_returns_error_without_redirect(self):

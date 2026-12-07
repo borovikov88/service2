@@ -72,6 +72,8 @@ def security_unlock(request):
     profile, _ = Profile.objects.get_or_create(user=request.user)
     next_url = request.GET.get("next") or request.POST.get("next") or request.session.get("security_next") or "/"
     is_ajax = _is_ajax(request)
+    if is_ajax and not request.session.get(SESSION_LOCKED_KEY):
+        return JsonResponse({"ok": True, "redirect_url": next_url, "user_id": request.user.pk})
     has_passkey = WebAuthnCredential.objects.filter(user=request.user).exists()
     if not profile.security_pin_hash and not has_passkey:
         if is_ajax:
@@ -80,8 +82,6 @@ def security_unlock(request):
         messages.error(request, "Быстрый вход не настроен. Войдите заново и настройте PIN или биометрию в профиле.")
         return redirect("login")
     if not request.session.get(SESSION_LOCKED_KEY):
-        if is_ajax:
-            return JsonResponse({"ok": True, "redirect_url": next_url})
         return redirect(next_url)
 
     form = SecurityUnlockForm(request.POST or None)
@@ -97,7 +97,7 @@ def security_unlock(request):
             mark_session_unlocked(request)
             request.session.pop("security_next", None)
             if is_ajax:
-                return JsonResponse({"ok": True, "redirect_url": next_url})
+                return JsonResponse({"ok": True, "redirect_url": next_url, "user_id": request.user.pk})
             messages.success(request, "Доступ разблокирован.")
             return redirect(next_url)
         else:
@@ -327,7 +327,7 @@ def webauthn_authentication_verify(request):
     mark_credential_used(credential, verified.new_sign_count)
     mark_session_unlocked(request)
     request.session.pop("security_next", None)
-    return JsonResponse({"ok": True, "redirect_url": data.get("next") or "/"})
+    return JsonResponse({"ok": True, "redirect_url": data.get("next") or "/", "user_id": request.user.pk})
 
 
 @require_POST
