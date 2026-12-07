@@ -37,6 +37,21 @@ class CustomerAgreementsTests(TestCase):
                     year=2027, monthly="11000.25", months=[1, 2, 3, 4, 10, 11, 12], grouping="periods",
                     object_address="Проверочный адрес", acceptance="По акту", payment="По договору", **kwargs)
 
+    def test_contract_navigation_matches_access_without_development_entry(self):
+        overview = self.client.get(reverse("crm_index") + f"?org_id={self.org.pk}")
+        self.assertEqual(overview.status_code, 200)
+        for css in ("desktop-sidebar__sublink", "ui-dropdown__item", "mobile-submenu__item"):
+            self.assertContains(overview, f'href="{self.url}" class="{css}')
+        self.assertNotContains(overview, f'href="{reverse("development_task_list")}"')
+        self.assertNotContains(overview, "Разработка")
+
+        OrganizationAccess.objects.filter(user=self.manager, organization=self.org).update(role="service")
+        self.client.force_login(self.manager)
+        overview = self.client.get(reverse("crm_index") + f"?org_id={self.org.pk}")
+        self.assertEqual(overview.status_code, 200)
+        self.assertNotContains(overview, self.url)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+
     def test_preview_print_save_and_word(self):
         form = self.form()
         preview = self.client.post(self.url, form)
