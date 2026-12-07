@@ -81,7 +81,8 @@ class CustomerAgreementsTests(TestCase):
         word = self.client.get(reverse("customer_agreement_word", args=[drafts[0].pk]) + f"?org_id={self.org.pk}")
         result = Document(BytesIO(b"".join(word.streaming_content)))
         rendered = [paragraph.text for paragraph in result.paragraphs]
-        self.assertEqual([line for line in rendered[2:] if not line.startswith("Сумма, ₽:")], [clause["text"] for clause in docs[0]["paragraphs"]])
+        self.assertEqual([line for line in rendered[3:] if not line.startswith("Сумма, ₽:")], [clause["text"] for clause in docs[0]["paragraphs"]])
+        self.assertEqual(rendered[2], docs[0]["draft_notice"])
         self.assertIn("Сумма, ₽: 44001.00", rendered)
         for fragment in ("ПРАВА И ОБЯЗАННОСТИ", "ОТВЕТСТВЕННОСТЬ СТОРОН", "ЗАКЛЮЧИТЕЛЬНЫЕ ПОЛОЖЕНИЯ",
                          "АДРЕСА, БАНКОВСКИЕ РЕКВИЗИТЫ", "в семидневный срок"):

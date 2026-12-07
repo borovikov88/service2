@@ -1,5 +1,8 @@
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
+
+from docx import Document
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -77,3 +80,37 @@ class AgreementProfileDefaultsTests(TestCase):
         self.client.force_login(self.other)
         self.assertEqual(self.client.get(c).status_code,403)
         self.assertEqual(self.client.get(o).status_code,403)
+
+    def test_complete_annual_form_keeps_confirmed_trigger_and_sample_warning_in_every_output(self):
+        AgreementCustomerProfile.objects.create(
+            counterparty=self.customer, payment_rule="223_standard", receipt_channel="act",
+            payment_days=7, payment_reference="Синтетическое основание", updated_by=self.actor,
+        )
+        url = reverse("customer_agreements") + self.scope
+        preview = self.preview(monthly="20500", procurement_basis="условиями закупки по 223-ФЗ")
+        first, second = preview.context["previews"]
+        self.assertEqual([first["total"], second["total"]], ["82000.00", "61500.00"])
+        self.assertEqual([first["months"], second["months"]], [
+            ["Январь", "Февраль", "Март", "Апрель"], ["Октябрь", "Ноябрь", "Декабрь"],
+        ])
+        proof = ("с даты подписания Заказчиком акта оказанных услуг",
+                 "применимость ссылки на 44-ФЗ в п. 2.1.3",
+                 "в соответствии с условиями закупки по 223-ФЗ")
+        token = preview.context["preview_token"]
+        printed = self.client.post(url, {"action": "print", "preview_token": token})
+        for fragment in proof:
+            self.assertContains(preview, fragment, count=2)
+            self.assertContains(printed, fragment, count=2)
+        # The original form does not establish an end-of-month acceptance deadline.
+        self.assertNotContains(printed, "По итогам календарного месяца услуги принимаются")
+        self.client.post(url, {"action": "save", "preview_token": token})
+        from pool_service.customer_agreement_models import CustomerAgreementDraft
+
+        for draft, period in zip(CustomerAgreementDraft.objects.order_by("part"), (first, second), strict=True):
+            word = self.client.get(reverse("customer_agreement_word", args=[draft.pk]) + self.scope)
+            document = Document(BytesIO(b"".join(word.streaming_content)))
+            text = "\n".join(p.text for p in document.paragraphs)
+            for fragment in proof:
+                self.assertIn(fragment, text)
+            self.assertIn(period["total"], text)
+            self.assertEqual([r.cells[0].text for r in document.tables[0].rows][1:], period["months"])

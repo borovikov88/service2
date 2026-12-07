@@ -84,5 +84,9 @@ def build_documents(data, organization, counterparty):
     from .customer_agreement_annual import legal_paragraphs
 
     for doc in documents:
+        doc["draft_notice"] = (
+            "Перед подписанием сверьте основание закупки и применимость ссылки на 44-ФЗ в п. 2.1.3. "
+            "Пункт сохранён из исходного образца."
+        )
         doc["paragraphs"] = legal_paragraphs(doc, organization, supplier, customer)
     return documents

@@ -2,6 +2,7 @@
 <article class="agreement-paper">
   <p class="agreement-draft">ЧЕРНОВИК · НЕ ПОДПИСАН</p>
   <h2>{{ doc.title }}</h2>
+  {% if doc.draft_notice %}<p class="agreement-draft-notice"><strong>{{ doc.draft_notice }}</strong></p>{% endif %}
   {% if doc.paragraphs %}
     {% for paragraph in doc.paragraphs %}
       {% if paragraph.heading %}<h3>{{ paragraph.text }}</h3>

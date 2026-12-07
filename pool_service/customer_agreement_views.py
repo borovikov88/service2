@@ -253,6 +253,8 @@ def download_word(request, draft_id):
     result = Document()
     result.add_heading(doc["title"], 0)
     result.add_paragraph("Черновик • Не подписан")
+    if doc.get("draft_notice"):
+        result.add_paragraph(doc["draft_notice"])
     if doc.get("paragraphs"):
         for paragraph in doc["paragraphs"]:
             if paragraph["heading"]:
