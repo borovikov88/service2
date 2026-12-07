@@ -1,0 +1,79 @@
+from calendar import monthrange
+from datetime import date
+from decimal import Decimal
+
+from django import forms
+from django.core.exceptions import ValidationError
+
+MONTHS = tuple(enumerate(
+    ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
+     "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"), 1
+))
+TEMPLATE = "pool-maintenance-v1"
+TITLE = "Договор на обслуживание бассейна"
+
+
+class MaintenanceDraftForm(forms.Form):
+    counterparty = forms.IntegerField(min_value=1, max_value=9223372036854775807, widget=forms.HiddenInput)
+    template = forms.ChoiceField(label="Шаблон", choices=[(TEMPLATE, "Обслуживание бассейна")])
+    year = forms.IntegerField(label="Год обслуживания", min_value=2000, max_value=2099)
+    months = forms.TypedMultipleChoiceField(
+        label="Месяцы обслуживания", choices=MONTHS, coerce=int, widget=forms.CheckboxSelectMultiple,
+    )
+    monthly = forms.DecimalField(label="В месяц, ₽", min_value=Decimal("0.01"), max_digits=12, decimal_places=2, localize=True)
+    grouping = forms.ChoiceField(label="Как оформить", choices=[
+        ("periods", "Отдельный договор на каждый непрерывный период"),
+        ("one", "Один договор на все выбранные месяцы"),
+        ("manual", "Разделить вручную"),
+    ])
+    split_before = forms.TypedMultipleChoiceField(
+        label="Начать новый договор перед месяцем", required=False,
+        choices=MONTHS, coerce=int, widget=forms.CheckboxSelectMultiple,
+    )
+    object_address = forms.CharField(label="Адрес бассейна", max_length=400)
+    procurement_basis = forms.CharField(label="Основание и требования закупки (если применимо)", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+    scope = forms.CharField(label="Перечень работ и периодичность", max_length=1600, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+    customer_signatory = forms.CharField(label="Подписант заказчика и основание полномочий", max_length=400, required=False)
+    supplier_signatory = forms.CharField(label="Подписант исполнителя и основание полномочий", max_length=400, required=False)
+    acceptance = forms.CharField(label="Приёмка: документ и порядок", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+    payment = forms.CharField(label="Оплата: срок и от какого события считать", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
+    vat = forms.CharField(label="НДС: формулировка для этого договора", max_length=300, required=False)
+
+    def clean(self):
+        data = super().clean()
+        months = sorted(set(data.get("months", [])))
+        mode = data.get("grouping")
+        boundaries = set(data.get("split_before", [])) if mode == "manual" else set()
+        if boundaries and (not months or not boundaries <= set(months[1:])):
+            raise ValidationError("Границы новых договоров ставьте перед выбранными месяцами, кроме первого.")
+        groups = []
+        for m in months:
+            if not groups or m in boundaries or (mode == "periods" and m != groups[-1][-1] + 1):
+                groups.append([])
+            groups[-1].append(m)
+        data["groups"] = groups
+        return data
+
+
+def build_documents(data, organization, counterparty):
+    profile = getattr(counterparty, "crm_profile", None)
+    year, monthly = data["year"], data["monthly"]
+    shared = {
+        "title": TITLE, "template": TEMPLATE, "year": year,
+        "supplier": organization.name, "supplier_inn": organization.inn or "",
+        "customer": (profile.legal_name if profile else "") or counterparty.name,
+        "customer_inn": counterparty.inn or "", "customer_kpp": profile.kpp if profile else "",
+        "monthly": f"{monthly:.2f}", "object_address": data["object_address"],
+        "customer_signatory": data["customer_signatory"], "supplier_signatory": data["supplier_signatory"],
+        "acceptance": data["acceptance"], "payment": data["payment"], "vat": data["vat"],
+        "subject": "Обслуживание бассейна, включая все необходимые химические реагенты.",
+        "procurement_basis": data["procurement_basis"], "scope": data["scope"],
+        "obligation": "Исполнитель оказывает указанные услуги, а Заказчик принимает и оплачивает их в порядке, предусмотренном договором.",
+    }
+    names = dict(MONTHS)
+    return [dict(
+        shared, part=i, months=[names[m] for m in group],
+        start=date(year, group[0], 1).strftime("%d.%m.%Y"),
+        end=date(year, group[-1], monthrange(year, group[-1])[1]).strftime("%d.%m.%Y"),
+        total=f"{monthly * len(group):.2f}",
+    ) for i, group in enumerate(data["groups"], 1)]

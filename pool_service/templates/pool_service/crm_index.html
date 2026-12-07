@@ -50,6 +50,11 @@
 {% endblock %}
 
 {% block content %}
+{% customer_agreements_entry as agreements_url %}
+{% if agreements_url %}
+  <div class="mb-3"><a class="btn btn-outline-primary" href="{{ agreements_url }}">Договоры</a></div>
+{% endif %}
+
 <div class="crm-index-grid crm-index-primary row g-4">
     {% crm_workspace_entry as workspace_url %}
     {% if workspace_url %}

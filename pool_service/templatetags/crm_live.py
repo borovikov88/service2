@@ -54,3 +54,20 @@ def crm_leads_entry(context):
     url = options[0]["leads_url"] if len(options) == 1 else ""
     request._crm_leads_navigation_url = url
     return url
+
+
+@register.simple_tag(takes_context=True)
+def customer_agreements_entry(context):
+    from django.urls import reverse
+    from pool_service.customer_agreement_views import allowed_organizations
+
+    request = context.get("request")
+    if request is None or not request.user.is_authenticated:
+        return ""
+    options = allowed_organizations(request.user)
+    if not options:
+        return ""
+    org_id = request.GET.get("org_id")
+    return reverse("customer_agreements") + (
+        f"?org_id={org_id}" if org_id in {str(pk) for pk in options} else ""
+    )

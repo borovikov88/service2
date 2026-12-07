@@ -1,0 +1,9 @@
+{% load static %}
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Печать черновика договора</title>
+<link rel="stylesheet" href="{% static 'pool_service/customer_agreements/workspace.css' %}">
+<script defer src="{% static 'pool_service/customer_agreements/workspace.js' %}"></script>
+</head><body class="agreement-print">
+<div class="agreement-print-actions"><button type="button" data-print>Печать / Сохранить как PDF</button></div>
+<main>{% for doc in documents %}{% include 'pool_service/customer_agreements/document.html' %}{% endfor %}</main>
+</body></html>
