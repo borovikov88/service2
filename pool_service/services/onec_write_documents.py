@@ -63,7 +63,8 @@ def scalar(field, dtype, value, writer):
                 raise WriteError("Дата реквизита должна быть в формате ISO.") from None
             return parsed.isoformat()
         receipt_type = field in {"ДокументПоступления_Type", "ДокументОснование_Type"} and value == "StandardODATA.Document_ПриходнаяНакладная"
-        if field.endswith("_Type") and ((not value.startswith("StandardODATA.Catalog_") and not receipt_type)
+        from .onec_invoice_orders import scalar_order_link
+        if field.endswith("_Type") and ((not value.startswith("StandardODATA.Catalog_") and not receipt_type and not scalar_order_link(field, value))
                                        or value.partition(".")[2] not in writer.entities):
             raise WriteError("Для составной ссылки требуется опубликованный справочник.")
         return value
@@ -222,6 +223,10 @@ def document_payload(writer, entity, intent, key, submitted_at):
         local_time = timezone.localtime(submitted_at, accounting_zone)
         body["Date"] = local_time.replace(microsecond=0, tzinfo=None).isoformat()
     complete_trade(writer, entity, body, intent)
+    from .onec_nomenclature_accounts import verify_invoice_accounts
+    verify_invoice_accounts(writer, entity, body)
+    from .onec_invoice_orders import complete_invoice_order
+    complete_invoice_order(writer, entity, body, intent)
     if entity == PRICE_SETTING:
         complete_prices(writer, body, intent)
     if entity == EXTRA_EXPENSES:

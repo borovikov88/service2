@@ -38,6 +38,8 @@ def _plan_token(writer, body, intent):
     plan = [_canonical_body(body, intent), labels]
     if "price_setting" in intent:
         plan.append(writer.price_source_digest)
+    if getattr(writer, "invoice_order_source", None) is not None:
+        plan.append(writer.invoice_order_source)
     return _intent_digest(plan)
 
 
@@ -217,7 +219,7 @@ def _fence_key(writer, entity, identity):
 
 
 @transaction.atomic
-def _claim(row, token, key, authenticated=None, config=None, *, existing=False, auxiliary=False):
+def _claim(row, token, key, authenticated=None, config=None, *, existing=False, auxiliary=False, order_guard=None):
     if auxiliary != token.startswith("ncl:") or (auxiliary and row.kind != "nomenclature"):
         raise drafts.DraftUnavailable
     if row.token_hash is None:
@@ -241,6 +243,17 @@ def _claim(row, token, key, authenticated=None, config=None, *, existing=False, 
         raise WriteError("Достигнут лимит связанных категорий и фотографий этого запроса.")
     fence, new = OneCWriteFence.objects.get_or_create(pk=token, defaults={"request": row, "remote_key": key,
         "is_existing": existing, "verified_at": now if existing else None})
+    if new and order_guard:
+        if row.kind != "document" or existing or auxiliary or not order_guard[0].startswith("iol:"):
+            raise drafts.DraftUnavailable
+        # Reserve automatic use of the existing order in the same transaction as
+        # the invoice fence. Different invoice numbers cannot race past the GETs.
+        # This is not a new 1C object and does not consume the document rate limit.
+        guard, _ = OneCWriteFence.objects.get_or_create(pk=order_guard[0], defaults={
+            "request": row, "remote_key": order_guard[1], "is_existing": True})
+        if guard.request_id != row.pk:
+            raise WriteError("Автоматическая привязка заказа уже занята другим запросом. "
+                             "Проверьте его результат; для частичной поставки после сверки укажите заказ явно.")
     return fence, new
 
 
@@ -333,6 +346,11 @@ def _verify(writer, entity, fence, body, row, identity, status):
         compare_contents = False
         status = "exists" if fence.is_existing else "verified"
     receipt = _result(entity, remote, status, include_author=direct_document)
+    order_source = (row.document_snapshot or {}).get("invoice_order_source")
+    if order_source and order_source.get("order_ref") and remote.get("Заказ"):
+        receipt["order_link"] = {"ref_key": remote["Заказ"], "type": remote["Заказ_Type"],
+            "source_lines": [line["НомерСтрокиДокументаОснования"] for line in remote["Запасы"]],
+            "verification": "creation_fields" if compare_contents else "document_identity"}
     if entity == PRICE_SETTING:
         if remote.get("ДокументОснование_Type") != "StandardODATA.Document_ПриходнаяНакладная":
             raise WriteError("В установке цен изменён вид основания. Проверьте документ в 1С.")
@@ -416,6 +434,8 @@ def _document_snapshot(row, writer, authenticated):
                     locked.document_snapshot["expense_version"] = 1
                 if entity == PRICE_SETTING:
                     locked.document_snapshot.update(price_version=1, price_source_digest=writer.price_source_digest)
+                if getattr(writer, "invoice_order_source", None) is not None:
+                    locked.document_snapshot["invoice_order_source"] = writer.invoice_order_source
                 locked.save(update_fields=["document_snapshot"])
             snapshot = locked.document_snapshot
     row.document_snapshot = snapshot
@@ -453,7 +473,10 @@ def _run_one(row, writer, source, position, authenticated=None):
         body = _item_payload(writer, source, initial_key)
         if _intent_digest(_canonical_body(body, source)) != approved.get("body_digest"):
             raise WriteError("Единица измерения, группа или реквизиты карточки изменились после подтверждения.")
-        if approved.get("category") or approved.get("photo"):
+        if (row.chat_identity_id and source.get("item_type", "Запас") == "Запас" and not approved.get("accounts")
+                and not OneCWriteFence.objects.filter(pk=_fence_key(writer, ITEMS, identity)).exists()):
+            raise WriteError("Старый план товара не содержит счетов учёта. Подготовьте карточку заново; запись не выполнялась.")
+        if approved.get("category") or approved.get("photo") or approved.get("accounts"):
             # A card created by another operation must not acquire our new photo/category.
             prior = OneCWriteFence.objects.filter(pk=_fence_key(writer, ITEMS, identity)).first()
             current = writer.item(source["article"])
@@ -461,6 +484,11 @@ def _run_one(row, writer, source, position, authenticated=None):
                 if prior and (prior.mismatch or not prior.verified_at):
                     raise WriteError("По этому артикулу есть непроверенная запись. Завершите исходный запрос.")
                 return {**_result(ITEMS, current, "exists"), "enrichment_status": "existing_item_unchanged"}
+            from .onec_nomenclature_accounts import verify_category_accounts
+            if approved.get("accounts"):
+                if not prior:
+                    verify_category_accounts(writer, approved["accounts"])
+                body.update(approved["accounts"]["values"])
             from .onec_nomenclature_enrichment import ensure_category, check_photo
             check_photo(row, writer, source, approved)
             category_key = ensure_category(row, writer, approved, authenticated)
@@ -483,6 +511,11 @@ def _run_one(row, writer, source, position, authenticated=None):
         if direct_document and entity in TRADE and (row.document_snapshot or {}).get("trade_version") != 2:
             raise WriteError("Старый план документа не проверен новым расчётом НДС. Подготовьте новый запрос; запись не выполнялась.")
         require_complete_snapshot(entity, body)
+        from .onec_nomenclature_accounts import verify_invoice_accounts
+        verify_invoice_accounts(writer, entity, body)
+        from .onec_invoice_orders import verify_invoice_order, PROFILES as ORDER_INVOICES
+        if direct_document and entity in ORDER_INVOICES:
+            verify_invoice_order(writer, entity, body, source, (row.document_snapshot or {}).get("invoice_order_source"))
         if direct_document and (row.document_snapshot or {}).get("sales_vat_source") == "explicit_general_rate":
             # A frozen but never attempted request must observe a newly entered
             # 1C policy. An uncertain POST is reconciled from its original plan.
@@ -517,7 +550,11 @@ def _run_one(row, writer, source, position, authenticated=None):
                 receipt["initial_author_empty"] = None
                 return receipt
     if fence is None:
-        fence, fresh = _claim(row, token, initial_key, authenticated, writer.config)
+        from .onec_invoice_orders import automatic_order_guard
+        order_source = ((row.document_snapshot or {}).get("invoice_order_source") if direct_document
+                        else getattr(writer, "invoice_order_source", None))
+        fence, fresh = _claim(row, token, initial_key, authenticated, writer.config,
+                             order_guard=automatic_order_guard(writer, entity, order_source))
     if not fresh:
         if fence.request_id != row.pk:
             if not fence.verified_at or fence.mismatch:

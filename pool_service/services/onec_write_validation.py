@@ -151,7 +151,9 @@ def validate_links(writer, owner_type, field_types, fields):
                             and value == "StandardODATA.Document_ПриходнаяНакладная")
             price_basis = (field == "ДокументОснование_Type" and _qualified(writer, owner_type) == "StandardODATA." + PRICE_SETTING
                            and value == "StandardODATA.Document_ПриходнаяНакладная")
-            if not isinstance(value, str) or (not value.startswith("StandardODATA.Catalog_") and not receipt_link and not price_basis) or not fields.get(name):
+            from .onec_invoice_orders import permitted_link
+            order_link = permitted_link(_qualified(writer, owner_type), field, value)
+            if not isinstance(value, str) or (not value.startswith("StandardODATA.Catalog_") and not receipt_link and not price_basis and not order_link) or not fields.get(name):
                 raise WriteError("У составной ссылки укажите вид и значение из 1С.")
             checked_ref(writer, value.partition(".")[2], fields[name])
         elif field_types.get(field) == "Edm.Guid" or field.endswith("_Key"):

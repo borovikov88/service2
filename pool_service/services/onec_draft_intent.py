@@ -167,9 +167,9 @@ def nomenclature_intent(value):
 
 
 def _card(value):
-    _fields(value, ("name", "unit"), ("article", "packaging", "group", "item_type", "vat_category", "category", "photo_url"))
+    _fields(value, ("name", "unit"), ("article", "packaging", "group", "item_type", "vat_category", "category", "photo_url", "accounting_category"))
     intent = {"kind": "nomenclature", "name": _text(value["name"]), "unit": _text(value["unit"], 100)}
-    for name in ("article", "packaging", "group", "item_type", "vat_category", "category"):
+    for name in ("article", "packaging", "group", "item_type", "vat_category", "category", "accounting_category"):
         if name in value:
             intent[name] = _text(value[name])
     if "photo_url" in value:

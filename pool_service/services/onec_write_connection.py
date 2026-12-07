@@ -323,7 +323,13 @@ class FreshWriter:
             validate_payload(self, body)
         elif entity in {CATEGORIES, FILES}:
             allowed = CATEGORY_FIELDS if entity == CATEGORIES else FILE_FIELDS
-            if set(body) != {"Ref_Key", *allowed}:
+            permitted = [{"Ref_Key", *allowed}]
+            if entity == CATEGORIES and body.get("ТипНоменклатурыПоУмолчанию") == "Запас":
+                from .onec_nomenclature_accounts import ACCOUNT_FIELDS, stock_accounts
+                permitted.append({"Ref_Key", *allowed, *ACCOUNT_FIELDS})
+                if set(body) == permitted[-1]:
+                    stock_accounts(body)
+            if set(body) not in permitted:
                 raise WriteError("Недопустимый состав категории или файла товара.")
         elif entity != ITEMS and not (IDENT.fullmatch(entity) and entity.startswith("Document_")
                                     and body.get("Posted") is False):
