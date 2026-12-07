@@ -20,6 +20,7 @@ class CustomerAgreementsBrowserTests(StaticLiveServerTestCase):
         fixture = {
             "base": self.live_server_url,
             "path": reverse("customer_agreements") + f"?org_id={org.pk}",
+            "overview": reverse("crm_index") + f"?org_id={org.pk}",
             "cookieName": settings.SESSION_COOKIE_NAME,
             "cookie": self.client.cookies[settings.SESSION_COOKIE_NAME].value,
         }

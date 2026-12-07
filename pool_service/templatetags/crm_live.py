@@ -58,16 +58,22 @@ def crm_leads_entry(context):
 
 @register.simple_tag(takes_context=True)
 def customer_agreements_entry(context):
+    """Navigation hint only; contract endpoints still check permissions independently."""
     from django.urls import reverse
-    from pool_service.customer_agreement_views import allowed_organizations
+    from pool_service.customer_agreement_views import ROLES, allowed_organizations
+    from pool_service.services.permissions import organization_accesses_for_user
 
     request = context.get("request")
-    if request is None or not request.user.is_authenticated:
+    if request is None or not request.user.is_authenticated or context.get("hide_header"):
         return ""
-    options = allowed_organizations(request.user)
-    if not options:
-        return ""
-    org_id = request.GET.get("org_id")
-    return reverse("customer_agreements") + (
-        f"?org_id={org_id}" if org_id in {str(pk) for pk in options} else ""
-    )
+    if not hasattr(request, "_customer_agreements_navigation_url"):
+        url = ""
+        if any(a.role in ROLES for a in organization_accesses_for_user(request.user)):
+            options = allowed_organizations(request.user)
+            org = request.GET.getlist("org_id")
+            if options and not org:
+                url = reverse("customer_agreements")
+            elif len(org) == 1 and org[0] in {str(pk) for pk in options}:
+                url = reverse("customer_agreements") + f"?org_id={org[0]}"
+        request._customer_agreements_navigation_url = url
+    return request._customer_agreements_navigation_url
