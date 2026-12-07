@@ -10,7 +10,7 @@ MONTHS = tuple(enumerate(
      "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"), 1
 ))
 TEMPLATE = "pool-maintenance-annual-v3"
-TITLE = "Договор на обслуживание бассейна"
+TITLE = "Договор № _____ на обслуживание бассейна"
 
 
 class MaintenanceDraftForm(forms.Form):
