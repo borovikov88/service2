@@ -235,8 +235,9 @@ class FreshWriter:
             "$filter": where + " and Period le datetime'" + cutoff.isoformat() + "'",
             "$orderby": "Period desc", "$top": "2"})
         try:
-            rows, _ = diagnostic._payload_page(raw)
-            if len(rows) > 2 or any(not isinstance(row, dict) or not set(fields) <= row.keys() for row in rows):
+            rows, continuation = diagnostic._payload_page(raw)
+            if ((continuation and len(rows) < 2) or len(rows) > 2
+                    or any(not isinstance(row, dict) or not set(fields) <= row.keys() for row in rows)):
                 raise ValueError
             dates = [datetime.fromisoformat(row["Period"]) for row in rows]
             if any(d.tzinfo is not None or d > cutoff for d in dates) or (len(dates) > 1 and dates[0] <= dates[1]):
