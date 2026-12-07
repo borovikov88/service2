@@ -1,0 +1,108 @@
+from io import BytesIO
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from docx import Document
+
+from pool_service.customer_agreement_models import CustomerAgreementDraft
+from pool_service.crm_commercial_models import CrmAccess
+from pool_service.models import Client, Organization, OrganizationAccess
+from pool_service.client_crm_models import ClientCRMProfile
+
+
+class CustomerAgreementsTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.owner = get_user_model().objects.create_user("test-agreement-owner")
+        cls.outside = get_user_model().objects.create_user("test-agreement-outsider")
+        cls.manager = get_user_model().objects.create_user("test-agreement-manager")
+        cls.org = Organization.objects.create(name="Тестовый исполнитель", crm_v2_read=True, crm_v2_write=True)
+        cls.other = Organization.objects.create(name="Другая организация")
+        OrganizationAccess.objects.create(user=cls.owner, organization=cls.org, role="owner")
+        OrganizationAccess.objects.create(user=cls.outside, organization=cls.other, role="owner")
+        OrganizationAccess.objects.create(user=cls.manager, organization=cls.org, role="manager")
+        CrmAccess.objects.create(user=cls.manager, organization=cls.org, edit_own_deals=True)
+        cls.customer = Client.objects.create(organization=cls.org, name="Тестовое учреждение", client_type="legal")
+        ClientCRMProfile.objects.create(client=cls.customer, responsible=cls.manager)
+        cls.unassigned = Client.objects.create(organization=cls.org, name="Тестовый без назначения")
+        cls.foreign = Client.objects.create(organization=cls.other, name="Чужой тестовый клиент")
+
+    def setUp(self):
+        self.client.force_login(self.owner)
+        self.url = reverse("customer_agreements") + f"?org_id={self.org.pk}"
+
+    def form(self, **kwargs):
+        return dict(action="preview", counterparty=self.customer.pk, template="pool-maintenance-v1",
+                    year=2027, monthly="11000.25", months=[1, 2, 3, 4, 10, 11, 12], grouping="periods",
+                    object_address="Проверочный адрес", acceptance="По акту", payment="По договору", **kwargs)
+
+    def test_preview_print_save_and_word(self):
+        form = self.form()
+        preview = self.client.post(self.url, form)
+        self.assertEqual(preview.status_code, 200)
+        docs = preview.context["previews"]
+        self.assertEqual([doc["total"] for doc in docs], ["44001.00", "33000.75"])
+        self.assertEqual([doc["start"] for doc in docs], ["01.01.2027", "01.10.2027"])
+        self.assertEqual([doc["end"] for doc in docs], ["30.04.2027", "31.12.2027"])
+        self.assertContains(preview, "включая все необходимые химические реагенты", count=2)
+        token = preview.context["preview_token"]
+        printed = self.client.post(self.url, {"action": "print", "preview_token": token})
+        self.assertContains(printed, "ЧЕРНОВИК · НЕ ПОДПИСАН", count=2)
+        self.assertContains(printed, "Сохранить как PDF")
+        self.assertEqual(CustomerAgreementDraft.objects.count(), 0)
+        first = self.client.post(self.url, {"action": "save", "preview_token": token})
+        repeated = self.client.post(self.url, {"action": "save", "preview_token": token})
+        self.assertEqual(first.url, repeated.url)
+        self.assertEqual(CustomerAgreementDraft.objects.count(), 2)
+        drafts = list(CustomerAgreementDraft.objects.order_by("part"))
+        Client.objects.filter(pk=self.customer.pk).update(name="Переименованный")
+        selected = self.client.get(first.url)
+        self.assertIn("no-store", selected.headers["Cache-Control"])
+        self.assertContains(selected, "Тестовое учреждение")
+        word = self.client.get(reverse("customer_agreement_word", args=[drafts[0].pk]) + f"?org_id={self.org.pk}")
+        result = Document(BytesIO(b"".join(word.streaming_content)))
+        self.assertIn("Сумма, ₽: 44001.00", [p.text for p in result.paragraphs])
+
+    def test_arbitrary_months_full_year_and_manual_validation(self):
+        data = self.form()
+        data.update(months=[1, 3, 4, 5, 6, 8, 11, 12], grouping="one")
+        docs = self.client.post(self.url, data).context["previews"]
+        self.assertEqual(len(docs), 1)
+        self.assertEqual(len(docs[0]["months"]), 8)
+        self.assertNotIn("Февраль", docs[0]["months"])
+        data.update(months=list(range(1, 13)), grouping="periods")
+        self.assertEqual(self.client.post(self.url, data).context["previews"][0]["total"], "132003.00")
+        data.update(months=[1, 2, 3, 4], grouping="manual", split_before=[3])
+        self.assertEqual([len(d["months"]) for d in self.client.post(self.url, data).context["previews"]], [2, 2])
+        data["split_before"] = [5]
+        self.assertEqual(self.client.post(self.url, data).status_code, 400)
+
+    def test_no_access_to_foreign_client_or_draft_or_preview_token(self):
+        form = self.form()
+        form["counterparty"] = self.foreign.pk
+        self.assertEqual(self.client.post(self.url, form).status_code, 403)
+        preview = self.client.post(self.url, self.form())
+        token = preview.context["preview_token"]
+        self.assertEqual(self.client.post(self.url, {"action": "save", "preview_token": token + "!"}).status_code, 409)
+        self.client.post(self.url, {"action": "save", "preview_token": token})
+        draft = CustomerAgreementDraft.objects.first()
+        self.client.force_login(self.outside)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.client.post(reverse("customer_agreements"), {"action": "print", "preview_token": token}).status_code, 403)
+        for name in ("customer_agreement_print", "customer_agreement_word"):
+            self.assertEqual(self.client.get(reverse(name, args=[draft.pk])).status_code, 404)
+
+    def test_manager_only_own_assigned_customers_and_drafts(self):
+        preview = self.client.post(self.url, self.form())
+        self.client.post(self.url, {"action": "save", "preview_token": preview.context["preview_token"]})
+        draft = CustomerAgreementDraft.objects.first()
+        self.client.force_login(self.manager)
+        self.assertEqual(self.client.get(self.url + f"&selected={draft.pk}").status_code, 404)
+        form = self.form()
+        form["counterparty"] = self.unassigned.pk
+        self.assertEqual(self.client.post(self.url, form).status_code, 403)
+        self.assertEqual(self.client.post(self.url, self.form()).status_code, 200)
+        endpoint = reverse("customer_agreement_counterparties") + f"?org_id={self.org.pk}&q=Тест"
+        found = self.client.get(endpoint).json()["items"]
+        self.assertEqual([item["id"] for item in found], [self.customer.pk])

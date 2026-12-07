@@ -1,0 +1,25 @@
+{% load l10n %}
+<article class="agreement-paper">
+  <p class="agreement-draft">ЧЕРНОВИК · НЕ ПОДПИСАН</p>
+  <h2>{{ doc.title }}</h2>
+  <p><strong>Исполнитель:</strong> {{ doc.supplier }}{% if doc.supplier_inn %}, ИНН {{ doc.supplier_inn }}{% endif %}</p>
+  <p><strong>Заказчик:</strong> {{ doc.customer }}{% if doc.customer_inn %}, ИНН {{ doc.customer_inn }}{% endif %}{% if doc.customer_kpp %}, КПП {{ doc.customer_kpp }}{% endif %}</p>
+  {% if doc.procurement_basis %}<p><strong>Основание закупки:</strong> {{ doc.procurement_basis|linebreaksbr }}</p>{% endif %}
+  <h3>Предмет договора</h3>
+  <p>{{ doc.subject }}</p>
+  <p>{{ doc.obligation }}</p>
+  <p><strong>Работы и периодичность:</strong> {{ doc.scope|default:"Требует заполнения"|linebreaksbr }}</p>
+  <p><strong>Адрес бассейна:</strong> {{ doc.object_address }}</p>
+  <h3>Период и стоимость</h3>
+  <p>{{ doc.start }} — {{ doc.end }}. Обслуживание только в перечисленные месяцы.</p>
+  <table class="table agreement-periods"><thead><tr><th scope="col">Месяц</th><th scope="col">Стоимость, ₽</th></tr></thead>
+  <tbody>{% for month in doc.months %}<tr><td>{{ month }}</td><td>{{ doc.monthly|floatformat:2 }}</td></tr>{% endfor %}</tbody>
+  <tfoot><tr><th scope="row">Итого</th><td><strong>{{ doc.total|floatformat:2 }} ₽</strong></td></tr></tfoot></table>
+  <h3>Приёмка и расчёты</h3>
+  <p><strong>Приёмка:</strong> {{ doc.acceptance|default:"Требует заполнения"|linebreaksbr }}</p>
+  <p><strong>Оплата:</strong> {{ doc.payment|default:"Требует заполнения"|linebreaksbr }}</p>
+  <p><strong>НДС:</strong> {{ doc.vat|default:"Требует заполнения" }}</p>
+  <h3>Подписанты</h3>
+  <p><strong>Исполнитель:</strong> {{ doc.supplier_signatory|default:"Требует заполнения" }}</p>
+  <p><strong>Заказчик:</strong> {{ doc.customer_signatory|default:"Требует заполнения" }}</p>
+</article>
