@@ -2,7 +2,6 @@
 import json
 import re
 import uuid
-from copy import deepcopy
 from decimal import Decimal
 from datetime import timedelta
 
@@ -410,9 +409,9 @@ def _document_snapshot(row, writer, authenticated):
             locked = OneCDraftRequest.objects.select_for_update().get(pk=row.pk)
             if locked.document_snapshot is None:
                 locked.document_snapshot = {"entity": entity, "body": body, "trade_version": 2}
-                if getattr(writer, "sales_vat_source", None):
+                from .onec_trade_tax import EXTRA_EXPENSES, SALES
+                if entity in SALES and getattr(writer, "sales_vat_source", None):
                     locked.document_snapshot["sales_vat_source"] = writer.sales_vat_source
-                from .onec_trade_tax import EXTRA_EXPENSES
                 if entity == EXTRA_EXPENSES:
                     locked.document_snapshot["expense_version"] = 1
                 if entity == PRICE_SETTING:
@@ -487,8 +486,11 @@ def _run_one(row, writer, source, position, authenticated=None):
         if direct_document and (row.document_snapshot or {}).get("sales_vat_source") == "explicit_general_rate":
             # A frozen but never attempted request must observe a newly entered
             # 1C policy. An uncertain POST is reconciled from its original plan.
-            from .onec_trade_tax import complete_trade
-            complete_trade(writer, entity, deepcopy(body), source)
+            checked = document_payload(writer, entity, source, body["Ref_Key"], row.submitted_at)
+            if row.chat_identity_id:
+                checked[AUTHOR] = str(row.confirmed_author)
+            if checked != body:
+                raise WriteError("Реквизиты продажи изменились после подготовки. Сверьте исходный запрос; запись не выполнялась.")
         if entity == PRICE_SETTING:
             snapshot = row.document_snapshot or {}
             if direct_document and (snapshot.get("price_version") != 1 or not snapshot.get("price_source_digest")):

@@ -316,6 +316,14 @@ class TradeTaxTests(SimpleTestCase):
             with self.assertRaises(WriteError):
                 seller_policy(fresh, self.fresh.organ, "2026-12-01T12:00:00")
 
+    def test_partial_policy_page_never_proves_absence_or_uniqueness(self):
+        fresh = FreshWriter(self.config)
+        for rows in ([], [self.policy]):
+            payload = {"value": rows, "odata.nextLink": BASE + POLICY + "?$skiptoken=next"}
+            with self.subTest(rows=len(rows)), patch.object(fresh, "_call", return_value=(json.dumps(payload).encode(), None)):
+                with self.assertRaisesRegex(WriteError, "неполная история"):
+                    seller_policy(fresh, self.fresh.organ, "2026-12-01T12:00:00", confirmed_general_rate="22")
+
     def test_typed_double_preserves_source_precision_before_multiplication(self):
         # Double metadata must not round an 8-place source price through Python float.
         from pool_service.services.onec_write_documents import scalar

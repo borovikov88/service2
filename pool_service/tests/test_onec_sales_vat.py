@@ -89,7 +89,10 @@ class ExplicitSalesVatMcpTests(TestCase):
         with patch.object(writes, "_document_snapshot", side_effect=changed):
             result = self.call("create_1c_document", self.args)
             self.assertTrue(result.get("isError"), result)
-        self.assertTrue(self.call("create_1c_document", self.args).get("isError"))
+            self.assertIn("противоречит", result["structuredContent"]["message"])
+        retry = self.call("create_1c_document", self.args)
+        self.assertTrue(retry.get("isError"), retry)
+        self.assertIn("противоречит", retry["structuredContent"]["message"])
         self.assertFalse(self.fresh.posts)
 
     def test_lost_post_reconciles_original_snapshot_even_after_policy_changed(self):
