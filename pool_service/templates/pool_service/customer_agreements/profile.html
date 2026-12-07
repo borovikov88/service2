@@ -1,0 +1,26 @@
+{% extends 'pool_service/base.html' %}
+{% block title %}{{ title }} · Service2{% endblock %}
+{% block content %}
+<section class="container py-4">
+  <p><a href="{{ return_url }}">← Назад</a></p>
+  <h1 class="h3">{{ title }}</h1>
+  <p>Настройки применяются к новым черновикам. Они не меняют 1С и ранее сохранённые договоры.</p>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button class="btn btn-primary" type="submit" name="action" value="profile">Сохранить реквизиты</button>
+  </form>
+  {% if taxes %}
+  <h2 class="h5 mt-4">НДС в договорах</h2>
+  <p>Период и режим заполняются по подтверждённым данным организации. Если политика не охватывает весь срок черновика, НДС не подставляется.</p>
+  <ul>{% for policy in policies %}
+    <li>{{ policy.valid_from|date:"d.m.Y" }} — {{ policy.valid_until|date:"d.m.Y" }}: {{ policy.get_mode_display }}{% if policy.rate is not None %} {{ policy.rate }} %{% endif %}</li>
+    {% empty %}<li>Настройки не внесены.</li>{% endfor %}</ul>
+  <form method="post">
+    {% csrf_token %}
+    {{ taxes.as_p }}
+    <button class="btn btn-outline-primary" type="submit" name="action" value="vat">Добавить подтверждённый период</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

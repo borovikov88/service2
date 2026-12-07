@@ -3401,3 +3401,4 @@ from . import crm_role_models  # noqa: F401,E402
 from . import crm_followup_models  # noqa: F401,E402
 from . import onec_draft_models  # noqa: F401,E402
 from . import customer_agreement_models  # noqa: F401,E402
+from . import customer_agreement_profiles  # noqa: F401,E402

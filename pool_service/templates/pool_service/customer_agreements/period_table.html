@@ -1,0 +1,3 @@
+<table class="table agreement-periods"><thead><tr><th scope="col">Месяц</th><th scope="col">Стоимость, ₽</th></tr></thead>
+  <tbody>{% for month in doc.months %}<tr><td>{{ month }}</td><td>{{ doc.monthly|floatformat:2 }}</td></tr>{% endfor %}</tbody>
+  <tfoot><tr><th scope="row">Итого</th><td><strong>{{ doc.total|floatformat:2 }} ₽</strong></td></tr></tfoot></table>
