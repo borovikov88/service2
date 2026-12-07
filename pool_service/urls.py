@@ -652,3 +652,10 @@ urlpatterns += [
     path("contracts/<int:draft_id>/print/", customer_agreement_views.print_saved, name="customer_agreement_print"),
     path("contracts/<int:draft_id>/word/", customer_agreement_views.download_word, name="customer_agreement_word"),
 ]
+
+from . import customer_agreement_profile_views
+
+urlpatterns += [
+    path("contracts/settings/organization/", customer_agreement_profile_views.supplier_profile, name="customer_agreement_supplier_profile"),
+    path("clients/<int:client_id>/contract-profile/", customer_agreement_profile_views.customer_profile, name="customer_agreement_customer_profile"),
+]

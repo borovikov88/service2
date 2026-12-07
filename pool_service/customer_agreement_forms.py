@@ -9,13 +9,13 @@ MONTHS = tuple(enumerate(
     ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
      "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"), 1
 ))
-TEMPLATE = "pool-maintenance-v1"
-TITLE = "Договор на обслуживание бассейна"
+TEMPLATE = "pool-maintenance-annual-v3"
+TITLE = "Договор № _____ на обслуживание бассейна"
 
 
 class MaintenanceDraftForm(forms.Form):
     counterparty = forms.IntegerField(min_value=1, max_value=9223372036854775807, widget=forms.HiddenInput)
-    template = forms.ChoiceField(label="Шаблон", choices=[(TEMPLATE, "Обслуживание бассейна")])
+    template = forms.ChoiceField(label="Шаблон", choices=[(TEMPLATE, "Годовое обслуживание бассейна")])
     year = forms.IntegerField(label="Год обслуживания", min_value=2000, max_value=2099)
     months = forms.TypedMultipleChoiceField(
         label="Месяцы обслуживания", choices=MONTHS, coerce=int, widget=forms.CheckboxSelectMultiple,
@@ -30,14 +30,8 @@ class MaintenanceDraftForm(forms.Form):
         label="Начать новый договор перед месяцем", required=False,
         choices=MONTHS, coerce=int, widget=forms.CheckboxSelectMultiple,
     )
-    object_address = forms.CharField(label="Адрес бассейна", max_length=400)
+    object_address = forms.CharField(label="Адрес бассейна из карточки", max_length=400, required=False, widget=forms.Select)
     procurement_basis = forms.CharField(label="Основание и требования закупки (если применимо)", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
-    scope = forms.CharField(label="Перечень работ и периодичность", max_length=1600, required=False, widget=forms.Textarea(attrs={"rows": 2}))
-    customer_signatory = forms.CharField(label="Подписант заказчика и основание полномочий", max_length=400, required=False)
-    supplier_signatory = forms.CharField(label="Подписант исполнителя и основание полномочий", max_length=400, required=False)
-    acceptance = forms.CharField(label="Приёмка: документ и порядок", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
-    payment = forms.CharField(label="Оплата: срок и от какого события считать", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
-    vat = forms.CharField(label="НДС: формулировка для этого договора", max_length=300, required=False)
 
     def clean(self):
         data = super().clean()
@@ -56,24 +50,43 @@ class MaintenanceDraftForm(forms.Form):
 
 
 def build_documents(data, organization, counterparty):
-    profile = getattr(counterparty, "crm_profile", None)
+    from .customer_agreement_defaults import CUSTOMER_DUTIES, SCOPE, WEEKLY, payment_terms, vat_for_periods
+
+    crm = getattr(counterparty, "crm_profile", None)
+    supplier = getattr(organization, "agreement_profile", None)
+    customer = getattr(counterparty, "agreement_profile", None)
     year, monthly = data["year"], data["monthly"]
+    policies = list(organization.agreement_vat_policies.filter(valid_from__year__lte=year, valid_until__year__gte=year))
+    acceptance, payment = payment_terms(customer)
     shared = {
         "title": TITLE, "template": TEMPLATE, "year": year,
         "supplier": organization.name, "supplier_inn": organization.inn or "",
-        "customer": (profile.legal_name if profile else "") or counterparty.name,
-        "customer_inn": counterparty.inn or "", "customer_kpp": profile.kpp if profile else "",
+        "customer": (crm.legal_name if crm else "") or counterparty.name,
+        "customer_inn": counterparty.inn or "", "customer_kpp": crm.kpp if crm else "",
         "monthly": f"{monthly:.2f}", "object_address": data["object_address"],
-        "customer_signatory": data["customer_signatory"], "supplier_signatory": data["supplier_signatory"],
-        "acceptance": data["acceptance"], "payment": data["payment"], "vat": data["vat"],
-        "subject": "Обслуживание бассейна, включая все необходимые химические реагенты.",
-        "procurement_basis": data["procurement_basis"], "scope": data["scope"],
+        "customer_signatory": customer.signatory if customer else "",
+        "supplier_signatory": supplier.signatory if supplier else "",
+        "acceptance": acceptance, "payment": payment,
+        "procurement_basis": data["procurement_basis"], "scope": SCOPE,
+        "cadence": WEEKLY, "customer_duties": CUSTOMER_DUTIES,
         "obligation": "Исполнитель оказывает указанные услуги, а Заказчик принимает и оплачивает их в порядке, предусмотренном договором.",
+        "subject": "Обслуживание бассейна, включая все необходимые химические реагенты.",
     }
     names = dict(MONTHS)
-    return [dict(
+    documents = [dict(
         shared, part=i, months=[names[m] for m in group],
         start=date(year, group[0], 1).strftime("%d.%m.%Y"),
         end=date(year, group[-1], monthrange(year, group[-1])[1]).strftime("%d.%m.%Y"),
         total=f"{monthly * len(group):.2f}",
+        vat=vat_for_periods(policies, year, group, monthly * len(group)),
     ) for i, group in enumerate(data["groups"], 1)]
+
+    from .customer_agreement_annual import legal_paragraphs
+
+    for doc in documents:
+        doc["draft_notice"] = (
+            "Перед подписанием сверьте основание закупки и применимость ссылки на 44-ФЗ в п. 2.1.3. "
+            "Пункт сохранён из исходного образца."
+        )
+        doc["paragraphs"] = legal_paragraphs(doc, organization, supplier, customer)
+    return documents

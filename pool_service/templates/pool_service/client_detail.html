@@ -1,5 +1,5 @@
 {% extends 'pool_service/base.html' %}
-{% load crm_mail %}
+{% load crm_mail customer_agreements %}
 {% load static %}
 {% block title %}{{ client.name }}{% endblock %}
 
@@ -35,6 +35,10 @@
         {% endif %}
       </div>
       <div class="d-flex flex-wrap gap-2">
+        {% customer_contract_profile_link client as contract_profile_url %}
+        {% if contract_profile_url %}
+          <a class="btn btn-outline-secondary btn-sm" href="{{ contract_profile_url }}">Реквизиты для договоров</a>
+        {% endif %}
         {% if can_manage and not profile.merged_into_id %}
         <details class="border rounded-3 p-2" data-contact-categories>
           <summary class="small fw-semibold">Категории контакта</summary>

@@ -17,6 +17,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from .client_queries import active_clients
 from .customer_agreement_forms import MaintenanceDraftForm, TEMPLATE, build_documents
+from .customer_agreement_defaults import service_addresses
 from .customer_agreement_models import CustomerAgreementDraft
 from .models import Client, Employee, Organization, OrganizationAccess
 from .services.crm_role_runtime import resolve_crm_capabilities
@@ -73,7 +74,7 @@ def _clients(access):
     qs = active_clients(Client.objects.filter(organization_id=access.organization_id))
     if access.role != "owner":
         qs = qs.filter(Q(crm_profile__responsible_id=access.user_id) | Q(crm_profile__manager_id=access.user_id))
-    return qs.select_related("crm_profile")
+    return qs.select_related("crm_profile", "agreement_profile")
 
 
 def _drafts(access):
@@ -146,7 +147,7 @@ def registry(request):
     org = access.organization
     base = reverse("customer_agreements") + f"?org_id={org.pk}"
     form = MaintenanceDraftForm(initial={"year": timezone.localdate().year + 1, "grouping": "periods", "template": TEMPLATE})
-    previews, token, counterparty, error = [], "", None, ""
+    previews, token, counterparty, error, addresses = [], "", None, "", []
     status = 200
     if request.method == "POST":
         if len(request.POST.urlencode()) > 100000:
@@ -164,16 +165,27 @@ def registry(request):
                 return redirect(f"{base}&selected={first.pk}#agreement-preview")
         elif action == "preview":
             form = MaintenanceDraftForm(request.POST)
-            if form.is_valid():
+            valid = form.is_valid()
+            if form.cleaned_data.get("counterparty"):
                 counterparty = _clients(access).filter(pk=form.cleaned_data["counterparty"]).first()
                 if not counterparty:
                     raise PermissionDenied
-                previews = build_documents(form.cleaned_data, org, counterparty)
-                token = _preview_token(request, access, counterparty, previews)
+                addresses = service_addresses(org, counterparty)
+                form.fields["object_address"].widget.choices = [("", "Выберите адрес")] + [(x, x) for x in addresses]
+            if valid:
+                address = form.cleaned_data["object_address"]
+                if not address and len(addresses) == 1:
+                    address = addresses[0]
+                if address not in addresses:
+                    form.add_error("object_address", "Выберите адрес объекта из карточки." if addresses
+                                   else "В карточке контрагента не указан адрес бассейна.")
+                    status = 400
+                else:
+                    form.cleaned_data["object_address"] = address
+                    previews = build_documents(form.cleaned_data, org, counterparty)
+                    token = _preview_token(request, access, counterparty, previews)
             else:
                 status = 400
-                if form.cleaned_data.get("counterparty"):
-                    counterparty = _clients(access).filter(pk=form.cleaned_data["counterparty"]).first()
         else:
             return HttpResponseBadRequest("Неизвестное действие.")
 
@@ -196,6 +208,7 @@ def registry(request):
         "organization": org, "options": options.values(), "form": form, "base": base,
         "page": page, "selected": selected, "previews": previews, "preview_token": token,
         "counterparty": counterparty, "error": error, "query": query,
+        "can_edit_contract_profiles": access.role == "owner",
     }, status=status)
 
 
@@ -204,6 +217,12 @@ def registry(request):
 @require_GET
 def counterparties(request):
     access, _ = _scope(request)
+    selected = request.GET.get("counterparty")
+    if selected is not None:
+        if not selected.isascii() or not selected.isdigit() or len(selected) > 18:
+            return HttpResponseBadRequest("Некорректный контрагент.")
+        client = get_object_or_404(_clients(access), pk=int(selected))
+        return JsonResponse({"addresses": service_addresses(access.organization, client)})
     q = request.GET.get("q", "").strip()[:100]
     if len(q) < 2:
         return JsonResponse({"items": []})
@@ -234,19 +253,40 @@ def download_word(request, draft_id):
     result = Document()
     result.add_heading(doc["title"], 0)
     result.add_paragraph("Черновик • Не подписан")
-    for title, value in (
-        ("Исполнитель", doc["supplier"]), ("ИНН исполнителя", doc["supplier_inn"]),
-        ("Заказчик", doc["customer"]), ("ИНН / КПП заказчика", " / ".join(filter(None, [doc["customer_inn"], doc["customer_kpp"]]))),
-        ("Объект", doc["object_address"]), ("Предмет", doc["subject"]),
-        ("Обязательства", doc.get("obligation", "")), ("Работы и периодичность", doc.get("scope", "")),
-        *((("Основание закупки", doc["procurement_basis"]),) if doc.get("procurement_basis") else ()),
-        ("Период", doc["start"] + " — " + doc["end"]),
-        ("Приёмка", doc["acceptance"]), ("Оплата", doc["payment"]), ("НДС", doc["vat"]),
-        ("Подписант исполнителя", doc["supplier_signatory"]), ("Подписант заказчика", doc["customer_signatory"]),
-    ):
-        result.add_paragraph(f"{title}: {value or 'Не заполнено'}")
-    result.add_heading("График обслуживания", level=1)
-    result.add_paragraph("Обслуживание только в перечисленные месяцы.")
+    if doc.get("draft_notice"):
+        result.add_paragraph(doc["draft_notice"])
+    if doc.get("paragraphs"):
+        for paragraph in doc["paragraphs"]:
+            if paragraph["heading"]:
+                result.add_heading(paragraph["text"], level=1)
+            else:
+                result.add_paragraph(paragraph["text"])
+            if paragraph["text"] == "Обслуживание только в перечисленные месяцы.":
+                _word_periods(result, doc)
+    else:
+        for title, value in (
+            ("Исполнитель", doc["supplier"]), ("ИНН исполнителя", doc["supplier_inn"]),
+            ("Заказчик", doc["customer"]), ("ИНН / КПП заказчика", " / ".join(filter(None, [doc["customer_inn"], doc["customer_kpp"]]))),
+            ("Объект", doc["object_address"]), ("Предмет", doc["subject"]),
+            ("Обязательства", doc.get("obligation", "")), ("Перечень работ", doc.get("scope", "")), ("Периодичность", doc.get("cadence", "")),
+            ("Обязанности заказчика", doc.get("customer_duties", "")),
+            *((("Основание закупки", doc["procurement_basis"]),) if doc.get("procurement_basis") else ()),
+            ("Период", doc["start"] + " — " + doc["end"]),
+            ("Приёмка", doc["acceptance"]), ("Оплата", doc["payment"]), ("НДС", doc["vat"]),
+            ("Подписант исполнителя", doc["supplier_signatory"]), ("Подписант заказчика", doc["customer_signatory"]),
+        ):
+            result.add_paragraph(f"{title}: {value or 'Не заполнено'}")
+        result.add_heading("График обслуживания", level=1)
+        result.add_paragraph("Обслуживание только в перечисленные месяцы.")
+        _word_periods(result, doc)
+    buffer = BytesIO()
+    result.save(buffer)
+    buffer.seek(0)
+    response = FileResponse(buffer, as_attachment=True, filename=f"agreement-draft-{draft.pk}.docx")
+    return response
+
+
+def _word_periods(result, doc):
     periods = result.add_table(rows=1, cols=2)
     periods.style = "Table Grid"
     periods.rows[0].cells[0].text = "Месяц"
@@ -256,8 +296,3 @@ def download_word(request, draft_id):
         row.cells[0].text = month
         row.cells[1].text = f"{Decimal(doc['monthly']):.2f}"
     result.add_paragraph(f"Сумма, ₽: {doc['total']}")
-    buffer = BytesIO()
-    result.save(buffer)
-    buffer.seek(0)
-    response = FileResponse(buffer, as_attachment=True, filename=f"agreement-draft-{draft.pk}.docx")
-    return response

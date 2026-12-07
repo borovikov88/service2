@@ -6,6 +6,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.urls import reverse
 from pool_service.models import Client, Organization, OrganizationAccess
+from pool_service.client_crm_models import ClientOwnedObject
 from .test_crm_lead_kanban_browser import _bounded_browser_process
 
 
@@ -15,7 +16,8 @@ class CustomerAgreementsBrowserTests(StaticLiveServerTestCase):
         owner = get_user_model().objects.create_user("test-agreement-browser-owner")
         org = Organization.objects.create(name="Тестовый исполнитель")
         OrganizationAccess.objects.create(user=owner, organization=org, role="owner")
-        Client.objects.create(organization=org, name="Тестовый бассейн", client_type="legal")
+        customer = Client.objects.create(organization=org, name="Тестовый бассейн", client_type="legal")
+        ClientOwnedObject.objects.create(client=customer, object_type="pool", address="Проверочный адрес")
         self.client.force_login(owner)
         fixture = {
             "base": self.live_server_url,

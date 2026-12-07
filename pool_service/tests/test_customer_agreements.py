@@ -6,6 +6,8 @@ from django.urls import reverse
 from docx import Document
 
 from pool_service.customer_agreement_models import CustomerAgreementDraft
+from pool_service.customer_agreement_forms import TEMPLATE
+from pool_service.client_crm_models import ClientOwnedObject
 from pool_service.crm_commercial_models import CrmAccess
 from pool_service.models import Client, Organization, OrganizationAccess
 from pool_service.client_crm_models import ClientCRMProfile
@@ -25,6 +27,7 @@ class CustomerAgreementsTests(TestCase):
         CrmAccess.objects.create(user=cls.manager, organization=cls.org, edit_own_deals=True)
         cls.customer = Client.objects.create(organization=cls.org, name="Тестовое учреждение", client_type="legal")
         ClientCRMProfile.objects.create(client=cls.customer, responsible=cls.manager)
+        ClientOwnedObject.objects.create(client=cls.customer, object_type="pool", address="Проверочный адрес")
         cls.unassigned = Client.objects.create(organization=cls.org, name="Тестовый без назначения")
         cls.foreign = Client.objects.create(organization=cls.other, name="Чужой тестовый клиент")
 
@@ -33,7 +36,7 @@ class CustomerAgreementsTests(TestCase):
         self.url = reverse("customer_agreements") + f"?org_id={self.org.pk}"
 
     def form(self, **kwargs):
-        return dict(action="preview", counterparty=self.customer.pk, template="pool-maintenance-v1",
+        return dict(action="preview", counterparty=self.customer.pk, template=TEMPLATE,
                     year=2027, monthly="11000.25", months=[1, 2, 3, 4, 10, 11, 12], grouping="periods",
                     object_address="Проверочный адрес", acceptance="По акту", payment="По договору", **kwargs)
 
@@ -77,7 +80,16 @@ class CustomerAgreementsTests(TestCase):
         self.assertContains(selected, "Тестовое учреждение")
         word = self.client.get(reverse("customer_agreement_word", args=[drafts[0].pk]) + f"?org_id={self.org.pk}")
         result = Document(BytesIO(b"".join(word.streaming_content)))
-        self.assertIn("Сумма, ₽: 44001.00", [p.text for p in result.paragraphs])
+        rendered = [paragraph.text for paragraph in result.paragraphs]
+        self.assertEqual([line for line in rendered[3:] if not line.startswith("Сумма, ₽:")], [clause["text"] for clause in docs[0]["paragraphs"]])
+        self.assertEqual(rendered[2], docs[0]["draft_notice"])
+        self.assertIn("Сумма, ₽: 44001.00", rendered)
+        for fragment in ("ПРАВА И ОБЯЗАННОСТИ", "ОТВЕТСТВЕННОСТЬ СТОРОН", "ЗАКЛЮЧИТЕЛЬНЫЕ ПОЛОЖЕНИЯ",
+                         "АДРЕСА, БАНКОВСКИЕ РЕКВИЗИТЫ", "в семидневный срок"):
+            self.assertContains(preview, fragment, count=2)
+            self.assertContains(printed, fragment, count=2)
+        self.assertContains(printed, "одиннадцать тысяч рублей, 25 коп.", count=2)
+        self.assertNotContains(printed, "Подменённый перечень")
 
     def test_arbitrary_months_full_year_and_manual_validation(self):
         data = self.form()

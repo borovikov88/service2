@@ -13,6 +13,9 @@
     <button class="btn btn-outline-secondary" type="submit">Открыть</button></form>
     {% else %}<span>{{ organization.name }}</span>{% endif %}
   </header>
+  {% if can_edit_contract_profiles %}
+  <p><a href="{% url 'customer_agreement_supplier_profile' %}?org_id={{ organization.pk }}">Реквизиты и НДС нашей организации</a></p>
+  {% endif %}
   {% if error %}<p role="alert" class="alert alert-warning">{{ error }}</p>{% endif %}
   <div class="agreement-layout">
     <div>
@@ -36,6 +39,9 @@
           <div class="list-group" data-counterparty-matches aria-live="polite"></div>
           <p data-counterparty-selected class="small">{% if counterparty %}Выбран: {{ counterparty.name }}{% else %}Введите минимум два символа и выберите контрагента.{% endif %}</p>
           {{ form.counterparty.errors }}{{ form.non_field_errors }}
+          <p class="small">Подписанты, срок оплаты и НДС берутся из подтверждённых профилей.
+          Перечень работ и еженедельные выезды берутся из шаблона.
+          {% if counterparty and can_edit_contract_profiles %}<a href="{% url 'customer_agreement_customer_profile' counterparty.pk %}?org_id={{ organization.pk }}">Проверить реквизиты покупателя</a>{% endif %}</p>
           {% for field in form.visible_fields %}
             {% if field.name == "months" or field.name == "split_before" %}
               <fieldset class="agreement-months-wrap" {% if field.name == "split_before" %}data-manual-boundaries{% endif %}>
