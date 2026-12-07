@@ -141,6 +141,47 @@ class InvoiceOrderMcpTests(TestCase):
         self.assertTrue(self.call("create_1c_document", self.args).get("isError"))
         self.fresh.objects[RECEIPT][0]["Запасы"][0]["Заказ"] = str(uuid4())
         self.assertTrue(self.call("create_1c_document", self.args).get("isError"))
-        self.assertTrue(OneCWriteFence.objects.get().mismatch)
+        self.assertTrue(OneCWriteFence.objects.exclude(pk__startswith="iol:").get().mismatch)
         self.assertTrue(self.call("create_1c_document", self.args).get("isError"))
         self.assertEqual(len(self.fresh.posts), 1)
+
+    def test_interleaved_invoices_cannot_both_claim_one_automatic_order(self):
+        self.confirm()
+        other = {**self.args, "source_number": "SYNTH-OTHER-INVOICE"}
+        original, interleaved = writes._claim, False
+        def claim(*args, **kwargs):
+            nonlocal interleaved
+            if not interleaved:
+                # The first request already passed both its GET checks. A second
+                # request finishes before the first can claim its different key.
+                interleaved = True
+                result = self.call("create_1c_document", other)
+                self.assertFalse(result.get("isError"), result)
+            return original(*args, **kwargs)
+        with patch.object(writes, "_claim", side_effect=claim):
+            result = self.call("create_1c_document", self.args)
+        self.assertTrue(result.get("isError"), result)
+        self.assertIn("занята другим запросом", str(result))
+        self.assertEqual(len(self.fresh.posts), 1)
+        self.assertEqual(OneCWriteFence.objects.filter(pk__startswith="iol:").count(), 1)
+        self.assertEqual(OneCWriteFence.objects.exclude(pk__startswith="iol:").count(), 1)
+
+    def test_unresolved_invoice_retains_order_guard_and_explicit_choice_remains_available(self):
+        self.confirm()
+        self.fresh.drop_write = True
+        self.assertTrue(self.call("create_1c_document", self.args).get("isError"))
+        self.fresh.drop_write = False
+        other = {**self.args, "source_number": "SYNTH-OTHER-INVOICE"}
+        blocked = self.call("create_1c_document", other)
+        self.assertTrue(blocked.get("isError"), blocked)
+        self.assertIn("занята другим запросом", str(blocked))
+        self.assertTrue(self.call("create_1c_document", self.args).get("isError"))
+        self.assertEqual(len(self.fresh.posts), 1)
+        self.assertEqual(OneCWriteFence.objects.filter(pk__startswith="iol:").count(), 1)
+        # An independently reconciled, explicitly selected delivery is
+        # outside automatic order selection and retains the normal invoice fence.
+        explicit = deepcopy(other)
+        explicit["fields"].update(Заказ=self.source, Заказ_Type="StandardODATA." + ORDER)
+        result = self.call("create_1c_document", explicit)
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual(len(self.fresh.posts), 2)

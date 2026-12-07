@@ -39,6 +39,14 @@ def scalar_order_link(field, target):
         "StandardODATA." + profile[0] for profile in PROFILES.values()}
 
 
+def automatic_order_guard(writer, entity, source):
+    if entity not in PROFILES or not source or source.get("mode") != "auto" or not source.get("order_ref"):
+        return None
+    key = guid(source["order_ref"])
+    digest = fingerprint(json.dumps([writer.config.base_url, entity, key], ensure_ascii=False))
+    return "iol:" + digest[:60], key
+
+
 def _page(writer, entity, fields, where, *, limit):
     writer.schema(entity, fields)
     raw, _ = writer._call("GET", entity, query={"$select": ",".join(fields), "$filter": where,

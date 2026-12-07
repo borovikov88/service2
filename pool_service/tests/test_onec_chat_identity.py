@@ -501,6 +501,19 @@ class ChatIdentityTests(TestCase):
         self.assertIn("photo_url", result["structuredContent"]["message"])
         self.assertFalse(self.fresh.posts)
 
+    def test_old_bare_stock_plan_cannot_create_an_unaccounted_card(self):
+        self.confirm()
+        # Simulate the saved confirmation issued before category/photo/account plans.
+        with patch("pool_service.services.onec_nomenclature_enrichment.review_enrichment", return_value={}):
+            preview = self.call("request_nomenclature", {"name": "Тест", "vat_category": "Общая", "unit": "шт", "article": "OLD-STOCK"})
+        self.assertFalse(preview["isError"], preview)
+        args = {k: preview["structuredContent"][k] for k in ("request_id", "confirmation_digest")}
+        result = self.call("create_1c_nomenclature", args)
+        self.assertTrue(result["isError"], result)
+        self.assertIn("счетов учёта", str(result))
+        self.assertFalse(self.fresh.posts)
+        self.assertFalse(OneCWriteFence.objects.exists())
+
     def test_chat_stock_preview_photo_digest_create_and_revocation(self):
         from io import BytesIO
         from PIL import Image

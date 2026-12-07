@@ -219,7 +219,7 @@ def _fence_key(writer, entity, identity):
 
 
 @transaction.atomic
-def _claim(row, token, key, authenticated=None, config=None, *, existing=False, auxiliary=False):
+def _claim(row, token, key, authenticated=None, config=None, *, existing=False, auxiliary=False, order_guard=None):
     if auxiliary != token.startswith("ncl:") or (auxiliary and row.kind != "nomenclature"):
         raise drafts.DraftUnavailable
     if row.token_hash is None:
@@ -243,6 +243,17 @@ def _claim(row, token, key, authenticated=None, config=None, *, existing=False, 
         raise WriteError("Достигнут лимит связанных категорий и фотографий этого запроса.")
     fence, new = OneCWriteFence.objects.get_or_create(pk=token, defaults={"request": row, "remote_key": key,
         "is_existing": existing, "verified_at": now if existing else None})
+    if new and order_guard:
+        if row.kind != "document" or existing or auxiliary or not order_guard[0].startswith("iol:"):
+            raise drafts.DraftUnavailable
+        # Reserve automatic use of the existing order in the same transaction as
+        # the invoice fence. Different invoice numbers cannot race past the GETs.
+        # This is not a new 1C object and does not consume the document rate limit.
+        guard, _ = OneCWriteFence.objects.get_or_create(pk=order_guard[0], defaults={
+            "request": row, "remote_key": order_guard[1], "is_existing": True})
+        if guard.request_id != row.pk:
+            raise WriteError("Автоматическая привязка заказа уже занята другим запросом. "
+                             "Проверьте его результат; для частичной поставки после сверки укажите заказ явно.")
     return fence, new
 
 
@@ -462,6 +473,9 @@ def _run_one(row, writer, source, position, authenticated=None):
         body = _item_payload(writer, source, initial_key)
         if _intent_digest(_canonical_body(body, source)) != approved.get("body_digest"):
             raise WriteError("Единица измерения, группа или реквизиты карточки изменились после подтверждения.")
+        if (row.chat_identity_id and source.get("item_type", "Запас") == "Запас" and not approved.get("accounts")
+                and not OneCWriteFence.objects.filter(pk=_fence_key(writer, ITEMS, identity)).exists()):
+            raise WriteError("Старый план товара не содержит счетов учёта. Подготовьте карточку заново; запись не выполнялась.")
         if approved.get("category") or approved.get("photo") or approved.get("accounts"):
             # A card created by another operation must not acquire our new photo/category.
             prior = OneCWriteFence.objects.filter(pk=_fence_key(writer, ITEMS, identity)).first()
@@ -475,8 +489,6 @@ def _run_one(row, writer, source, position, authenticated=None):
                 if not prior:
                     verify_category_accounts(writer, approved["accounts"])
                 body.update(approved["accounts"]["values"])
-            elif row.chat_identity_id and source.get("item_type", "Запас") == "Запас" and not prior:
-                raise WriteError("Старый план товара не содержит счетов учёта. Подготовьте карточку заново; запись не выполнялась.")
             from .onec_nomenclature_enrichment import ensure_category, check_photo
             check_photo(row, writer, source, approved)
             category_key = ensure_category(row, writer, approved, authenticated)
@@ -538,7 +550,11 @@ def _run_one(row, writer, source, position, authenticated=None):
                 receipt["initial_author_empty"] = None
                 return receipt
     if fence is None:
-        fence, fresh = _claim(row, token, initial_key, authenticated, writer.config)
+        from .onec_invoice_orders import automatic_order_guard
+        order_source = ((row.document_snapshot or {}).get("invoice_order_source") if direct_document
+                        else getattr(writer, "invoice_order_source", None))
+        fence, fresh = _claim(row, token, initial_key, authenticated, writer.config,
+                             order_guard=automatic_order_guard(writer, entity, order_source))
     if not fresh:
         if fence.request_id != row.pk:
             if not fence.verified_at or fence.mismatch:
