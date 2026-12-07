@@ -2,6 +2,7 @@
 import json
 import re
 import uuid
+from copy import deepcopy
 from decimal import Decimal
 from datetime import timedelta
 
@@ -354,6 +355,8 @@ def _verify(writer, entity, fence, body, row, identity, status):
         receipt["tax_verification"] = "not_in_original_plan"
     if entity in FINANCIAL_DOCUMENTS and compare_contents and complete_tax:
         receipt["tax_verification"] = "creation_fields"
+        if (row.document_snapshot or {}).get("sales_vat_source"):
+            receipt["sales_vat_source"] = row.document_snapshot["sales_vat_source"]
         receipt["amounts"] = {"total": str(remote["СуммаДокумента"]),
             "vat": str(sum(Decimal(str(line["СуммаНДС"])) for line in remote[table])),
             "price_includes_vat": remote["СуммаВключаетНДС"],
@@ -407,6 +410,8 @@ def _document_snapshot(row, writer, authenticated):
             locked = OneCDraftRequest.objects.select_for_update().get(pk=row.pk)
             if locked.document_snapshot is None:
                 locked.document_snapshot = {"entity": entity, "body": body, "trade_version": 2}
+                if getattr(writer, "sales_vat_source", None):
+                    locked.document_snapshot["sales_vat_source"] = writer.sales_vat_source
                 from .onec_trade_tax import EXTRA_EXPENSES
                 if entity == EXTRA_EXPENSES:
                     locked.document_snapshot["expense_version"] = 1
@@ -479,6 +484,11 @@ def _run_one(row, writer, source, position, authenticated=None):
         if direct_document and entity in TRADE and (row.document_snapshot or {}).get("trade_version") != 2:
             raise WriteError("Старый план документа не проверен новым расчётом НДС. Подготовьте новый запрос; запись не выполнялась.")
         require_complete_snapshot(entity, body)
+        if direct_document and (row.document_snapshot or {}).get("sales_vat_source") == "explicit_general_rate":
+            # A frozen but never attempted request must observe a newly entered
+            # 1C policy. An uncertain POST is reconciled from its original plan.
+            from .onec_trade_tax import complete_trade
+            complete_trade(writer, entity, deepcopy(body), source)
         if entity == PRICE_SETTING:
             snapshot = row.document_snapshot or {}
             if direct_document and (snapshot.get("price_version") != 1 or not snapshot.get("price_source_digest")):

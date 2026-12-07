@@ -81,18 +81,35 @@ def _rate(writer, *, key=None, hint=None):
     return row
 
 
-def seller_policy(writer, org, document_date):
-    """Use the effective register record, never the stale catalog default."""
+def _general_rate(document_date):
+    day = date.fromisoformat(document_date[:10])
+    if day < date(2019, 1, 1):
+        raise WriteError("Для продажи до 2019 года требуется отдельный профиль налогового расчёта.")
+    return "22" if day >= date(2026, 1, 1) else "20"
+
+
+def seller_policy(writer, org, document_date, *, confirmed_general_rate=None):
+    """Prefer effective 1C policy; an explicit general rate can fill an empty history."""
+    writer.sales_vat_source = None
     fields = ["Period", "Организация_Key", "ПрименяетсяОсвобождениеОтУплатыНДС", "СтавкаНалогообложенияПриУСН"]
     record = writer.latest(POLICY, fields, reference_filter("Организация_Key", org), document_date)
-    if not record:
-        raise WriteError("Нет настроек НДС продавца на дату документа. Уточните учётную политику организации в 1С.")
+    if record is None:
+        # Only an actual empty, successfully read history permits this path.
+        # Access/transport/schema errors and ambiguous records still propagate.
+        if confirmed_general_rate is not None:
+            label = str(confirmed_general_rate).strip().removesuffix("%").strip()
+            if label and label.replace(".", "", 1).isdigit() and number(label, "НДС продавца") == Decimal(_general_rate(document_date)):
+                writer.sales_vat_source = "explicit_general_rate"
+                return "Общая"
+        raise WriteError("Нет настроек НДС продавца на дату документа. Уточните учётную политику организации в 1С. "
+                         "Если сотрудник подтвердил общую ставку для этой продажи, передайте её явно в tax.default_rate.")
     if guid(record["Организация_Key"]) != guid(org):
         raise WriteError("Настройки НДС принадлежат другой организации.")
     exempt = record["ПрименяетсяОсвобождениеОтУплатыНДС"]
     mode = record["СтавкаНалогообложенияПриУСН"]
     if type(exempt) is not bool or (not exempt and mode not in {"Общая", "ПониженнаяУСН", "ОбщаяУСН"}):
         raise WriteError("Неоднозначные настройки НДС продавца на дату документа.")
+    writer.sales_vat_source = "onec_policy"
     return "БезНДС" if exempt else mode
 
 
@@ -109,10 +126,7 @@ def sales_rate(writer, policy, category, document_date, rate_lookup=None):
         hint = "10"
     else:
         # Ordinary domestic sales; historical rates must not be picked by max(rate).
-        day = date.fromisoformat(document_date[:10])
-        if day < date(2019, 1, 1):
-            raise WriteError("Для продажи до 2019 года требуется отдельный профиль налогового расчёта.")
-        hint = "22" if day >= date(2026, 1, 1) else "20"
+        hint = _general_rate(document_date)
     return rate_lookup(hint=hint) if rate_lookup else _rate(writer, hint=hint)
 
 
@@ -165,7 +179,8 @@ def complete_trade(writer, entity, body, intent):
     if type(body.get("СуммаВключаетНДС")) is not bool:
         raise WriteError("Явно укажите, включён ли НДС в цену (tax.price_includes_vat или СуммаВключаетНДС). Комментарий не задаёт налоговые реквизиты.")
     _trade_header(writer, entity, body, intent)
-    policy = seller_policy(writer, body["Организация_Key"], body["Date"]) if entity in SALES else None
+    policy = seller_policy(writer, body["Организация_Key"], body["Date"],
+                           confirmed_general_rate=tax.get("default_rate")) if entity in SALES else None
     # Cache only within this compilation, never across employees or attempts.
     rates, cards = {}, {}
     def lookup_rate(*, key=None, hint=None):

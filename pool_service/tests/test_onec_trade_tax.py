@@ -199,6 +199,65 @@ class TradeTaxTests(SimpleTestCase):
         with self.assertRaisesRegex(WriteError, "вид ставки"):
             self.compile()
 
+    def test_explicit_general_sales_rate_fills_only_empty_policy_and_preserves_categories(self):
+        self.args["document_type"] = CUSTOMER_ORDER
+        self.writer.latest.return_value = None
+        for inclusive, total, vat in ((True, "122.00", "22.00"), (False, "148.84", "26.84")):
+            self.args["tax"]["price_includes_vat"] = inclusive
+            body = self.compile()
+            self.assertEqual(body["СуммаДокумента"], total)
+            self.assertEqual(body["Запасы"][0]["СуммаНДС"], vat)
+            self.assertEqual(self.writer.sales_vat_source, "explicit_general_rate")
+        self.fresh.objects[ITEMS][0]["ВидСтавкиНДС"] = "Пониженная"
+        with self.assertRaisesRegex(WriteError, "противоречит"):
+            self.compile()
+        self.args["lines"][0]["vat_rate"] = "10"
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.rates[10])
+        self.assertFalse(self.fresh.posts)
+
+    def test_explicit_sales_rate_cannot_infer_policy_from_line_or_comment(self):
+        self.args["document_type"] = CUSTOMER_ORDER
+        self.writer.latest.return_value = None
+        self.args["tax"].pop("default_rate")
+        self.args["lines"][0]["vat_rate"] = "22"
+        self.args["details"] = "Сотрудник подтвердил НДС 22%"
+        with self.assertRaisesRegex(WriteError, "Нет настроек"):
+            self.compile()
+        for hint in ("0", "Без НДС", "5", "7", "10", "20", "23"):
+            self.args["tax"]["default_rate"] = hint
+            with self.subTest(hint=hint), self.assertRaises(WriteError):
+                self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_explicit_sales_rate_matches_actual_document_date(self):
+        self.args["document_type"] = CUSTOMER_ORDER
+        self.writer.latest.return_value = None
+        self.args["fields"] = {"Date": "2025-12-31T12:00:00"}
+        with self.assertRaises(WriteError):
+            self.compile()
+        self.args["tax"]["default_rate"] = "20%"
+        self.assertEqual(self.compile()["Запасы"][0]["СтавкаНДС_Key"], self.rates[20])
+        self.args["fields"]["Date"] = "2018-12-31T12:00:00"
+        with self.assertRaisesRegex(WriteError, "до 2019"):
+            self.compile()
+
+    def test_explicit_sales_rate_never_replaces_failed_or_contradictory_policy(self):
+        self.args["document_type"] = CUSTOMER_ORDER
+        for error in (AccessDenied("denied"), TransportFailure("unavailable"), WriteError("ambiguous")):
+            self.writer.latest.side_effect = error
+            with self.subTest(error=type(error)), self.assertRaises(type(error)):
+                self.compile()
+        self.writer.latest.side_effect = None
+        for changes in ({}, {"ПрименяетсяОсвобождениеОтУплатыНДС": True},
+                        {"СтавкаНалогообложенияПриУСН": "unknown"}, {"Организация_Key": str(uuid4())}):
+            self.writer.latest.return_value = {**self.policy, **changes}
+            with self.subTest(changes=changes), self.assertRaises(WriteError):
+                self.compile()
+        self.writer.latest.return_value = {**self.policy, "СтавкаНалогообложенияПриУСН": "Общая"}
+        self.compile()
+        self.assertEqual(self.writer.sales_vat_source, "onec_policy")
+        self.assertFalse(self.fresh.posts)
+
     def test_currency_contract_and_stock_required(self):
         args = deepcopy(self.args)
         args.pop("currency")
