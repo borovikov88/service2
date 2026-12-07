@@ -40,13 +40,13 @@ DOC = {"Ref_Key": G, "Number": S, "Posted": B, "Date": D, "DeletionMark": B, "О
        "Комментарий": S}
 SCHEMA = {
     ITEMS: {**CAT, "Code": S, "Артикул": S, "НаименованиеПолное": S, "ТипНоменклатуры": S, "ВидСтавкиНДС": S,
-            "ЕдиницаИзмерения_Key": G, "IsFolder": B, "Parent_Key": G},
+            "ЕдиницаИзмерения_Key": G, "IsFolder": B, "Parent_Key": G, "СчетУчетаЗапасов_Key": G, "СчетУчетаЗатрат_Key": G},
     UNITS: CAT, ORG: {**CAT, "ИНН": S, "КПП": S, "НДСВключатьВСтоимость": B},
     SUPPLIER: {**CAT, "ВестиРасчетыПоДоговорам": B},
     VAT_RATES: {**CAT, "Ставка": N, "Расчетная": B, "НеОблагается": B, "ВидСтавкиНДС": S}, CURRENCY: {**CAT, "Code": S},
     ORDER: {**DOC, "Контрагент_Key": G, "НомерВходящегоДокумента": S, "ДатаВходящегоДокумента": D,
             "Запасы": f"Collection(StandardODATA.{ORDER_STOCK_ROW})", "СуммаДокумента": N, "СуммаВключаетНДС": B, "НДСВключатьВСтоимость": B, "НалогообложениеНДС": S,
-            "ВидОперации": S, "ВалютаДокумента_Key": G, "Курс": N, "Кратность": "Edm.Int64"},
+            "ВидОперации": S, "ВалютаДокумента_Key": G, "Курс": N, "Кратность": "Edm.Int64", "Договор_Key": G, "СостояниеЗаказа_Key": G},
     WAREHOUSE: {**DOC, "СтруктурнаяЕдиница_Key": G, "СтруктурнаяЕдиницаПолучатель_Key": G, "Запасы": "Collection(StandardODATA.Rows)"}, LOCATIONS: CAT,
     SUPPLIER_ITEMS: {**CAT, "IsFolder": B, "Артикул": S, "ВладелецНоменклатуры_Key": G, "КоличествоБазовойЕдиницыИзмерения": N, "Характеристика_Key": G, "Номенклатура_Key": G, "Недействителен": B},
 }
@@ -97,7 +97,9 @@ class FreshEndpoint:
 
     def seed(self, entity, **data):
         if entity == ITEMS:
-            data = {"ТипНоменклатуры": "Запас", "ВидСтавкиНДС": "Общая", "ЕдиницаИзмерения_Key": self.unit, **data}
+            data = {"ТипНоменклатуры": "Запас", "ВидСтавкиНДС": "Общая", "ЕдиницаИзмерения_Key": self.unit,
+                    "СчетУчетаЗапасов_Key": "00000000-0000-0000-0000-000000000021",
+                    "СчетУчетаЗатрат_Key": "00000000-0000-0000-0000-000000000090", **data}
         obj = {"Ref_Key": str(uuid4()), "DeletionMark": False, **({"Description": "Пример"} if entity.startswith("Catalog_") else {}), **data}
         self.objects[entity].append(obj)
         return obj["Ref_Key"]
@@ -120,14 +122,14 @@ class FreshEndpoint:
                 rows = [r for r in self.objects[path] if r.get("IsFolder") is False and not r["DeletionMark"]
                         and token in r.get("Description", "").casefold()]
                 return Response(json.dumps({"value": rows[:6]}).encode())
-            assert qs["$top"] == ["2"]
+            assert qs["$top"] in (["1"], ["2"], ["21"])
             rows = self.objects[path]
             for field, value in re.findall(r"(\w+) eq (?:guid|datetime)?'((?:''|[^'])*)'", qs["$filter"][0]):
                 rows = [r for r in rows if str(r.get(field, "")).casefold() == value.replace("''", "'").casefold()]
             for field, literal in re.findall(r"(\w+) eq (true|false|[0-9]+(?:\.[0-9]+)?)(?: |$)", qs["$filter"][0]):
                 value = {"true": True, "false": False}.get(literal, literal)
                 rows = [r for r in rows if (r.get(field) is value if type(value) is bool else Decimal(str(r.get(field, -1))) == Decimal(value))]
-            return Response(json.dumps({"value": rows[:2]}).encode())
+            return Response(json.dumps({"value": rows[:int(qs["$top"][0])]}).encode())
         assert method == "POST"
         body = json.loads(req.data)
         self.posts.append((path, body))

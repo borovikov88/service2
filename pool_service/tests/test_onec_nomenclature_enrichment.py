@@ -12,6 +12,7 @@ from pool_service.onec_draft_models import OneCWriteFence
 from pool_service.services import onec_write_requests as writes
 from pool_service.services.onec_nomenclature_enrichment import CATEGORIES, FILES, EMPTY, FILE_FIELDS, CATEGORY_FIELDS
 from pool_service.services.onec_write_connection import ITEMS, WriteError
+from pool_service.services.onec_nomenclature_accounts import ACCOUNT_FIELDS
 from . import test_onec_writes as base_tests
 from .test_onec_writes import CAT, SCHEMA, FreshEndpoint, Response
 
@@ -26,6 +27,9 @@ class PhotoEndpoint(FreshEndpoint):
     def seed(self, entity, **data):
         if entity == ITEMS:
             data = {"ФайлКартинки_Key": EMPTY, "DataVersion": "AAAAAAAB", **data}
+        if entity == CATEGORIES:
+            data = {"СчетУчетаЗапасов_Key": "00000000-0000-0000-0000-000000000021",
+                    "СчетУчетаЗатрат_Key": "00000000-0000-0000-0000-000000000090", **data}
         return super().seed(entity, **data)
 
     def open(self, req, timeout):
@@ -64,7 +68,7 @@ class NomenclatureEnrichmentTests(TestCase):
 
     def setUp(self):
         self.enable(patch.dict(SCHEMA, {
-            CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Code": "Edm.String", "Parent_Key": "Edm.Guid"},
+            CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Code": "Edm.String", "Parent_Key": "Edm.Guid", **dict.fromkeys(ACCOUNT_FIELDS, "Edm.Guid")},
             FILES: {**CAT, **FILE_FIELDS},
             ITEMS: {**SCHEMA[ITEMS], "ФайлКартинки_Key": "Edm.Guid", "DataVersion": "Edm.String", "КатегорияНоменклатуры_Key": "Edm.Guid"},
         }))
@@ -84,7 +88,7 @@ class NomenclatureEnrichmentTests(TestCase):
 
     def card(self, article="PHOTO-1", **extra):
         return {"name": "Тестовый насос", "unit": "шт", "article": article, "vat_category": "Общая",
-                "category": "Насосы", "photo_url": "https://images.example.test/pump.png", **extra}
+                "category": "Насосы", "accounting_category": "Насосы", "photo_url": "https://images.example.test/pump.png", **extra}
 
     def test_existing_category_and_exact_photo_are_saved_and_verified_once(self):
         row, ticket = self.prepare("nomenclature", self.card())
@@ -94,6 +98,9 @@ class NomenclatureEnrichmentTests(TestCase):
         first = self.commit(ticket)["results"][0]
         self.assertEqual(first["photo_status"], "verified")
         self.assertEqual(self.fresh.objects[ITEMS][0]["КатегорияНоменклатуры_Key"], self.category)
+        self.assertEqual(row.card_plan[0]["accounts"]["category_ref"], self.category)
+        for field in ACCOUNT_FIELDS:
+            self.assertEqual(self.fresh.objects[ITEMS][0][field], row.card_plan[0]["accounts"]["values"][field])
         file = self.fresh.objects[FILES][0]
         self.assertEqual(file["ВладелецФайла_Key"], first["ref_key"])
         self.assertEqual(file["ФайлХранилище_Type"], "application/octet-stream")
@@ -113,6 +120,9 @@ class NomenclatureEnrichmentTests(TestCase):
             result = self.commit(ticket)
         self.assertEqual([r["photo_status"] for r in result["results"]], ["verified", "verified"])
         self.assertEqual(len([r for r in self.fresh.objects[CATEGORIES] if r["Description"] == "Фильтры"]), 1)
+        category = next(r for r in self.fresh.objects[CATEGORIES] if r["Description"] == "Фильтры")
+        for field in ACCOUNT_FIELDS:
+            self.assertEqual(category[field], row.card_plan[0]["accounts"]["values"][field])
         self.assertEqual(len(self.fresh.objects[FILES]), 2)
         self.assertEqual(OneCWriteFence.objects.exclude(pk__startswith="ncl:").count(), 2)
 
@@ -157,6 +167,32 @@ class NomenclatureEnrichmentTests(TestCase):
         row.save(update_fields=["document_snapshot"])
         self.assertEqual(self.commit(ticket)["results"][0]["status"], "unconfirmed")
         self.assertFalse(self.fresh.posts)
+
+    def test_empty_account_source_blocks_preparation_and_changed_source_blocks_write(self):
+        row, ticket = self.prepare("nomenclature", self.card(category="Фильтры"))
+        self.fresh.objects[CATEGORIES][0][ACCOUNT_FIELDS[0]] = EMPTY
+        self.assertEqual(self.commit(ticket)["results"][0]["status"], "unconfirmed")
+        self.assertFalse(self.fresh.posts)
+        with self.assertRaises(WriteError):
+            writes.review_plan(row, {})
+
+    def test_new_category_requires_existing_accounting_source(self):
+        card = self.card(category="Новая категория без учёта")
+        card.pop("accounting_category")
+        row, _ticket = self.prepare("nomenclature", card, approve=False)
+        with self.assertRaises(WriteError):
+            writes.review_plan(row, {})
+        self.assertFalse(self.fresh.posts)
+
+    def test_account_mismatch_after_lost_item_post_is_sticky(self):
+        _row, ticket = self.prepare("nomenclature", self.card())
+        self.fresh.fail_once = ITEMS
+        self.assertEqual(self.commit(ticket)["results"][0]["status"], "unconfirmed")
+        self.fresh.objects[ITEMS][0][ACCOUNT_FIELDS[0]] = EMPTY
+        self.assertEqual(self.commit(ticket)["results"][0]["status"], "unconfirmed")
+        self.assertTrue(OneCWriteFence.objects.exclude(pk__startswith="ncl:").get().mismatch)
+        self.assertEqual(self.commit(ticket)["results"][0]["status"], "unconfirmed")
+        self.assertEqual(sum(entity == ITEMS for entity, _body in self.fresh.posts), 1)
 
     def test_changed_category_or_missing_photo_schema_blocks_creation(self):
         row, ticket = self.prepare("nomenclature", self.card())

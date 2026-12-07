@@ -506,21 +506,23 @@ class ChatIdentityTests(TestCase):
         from PIL import Image
         from .test_onec_nomenclature_enrichment import PhotoEndpoint
         from pool_service.services.onec_nomenclature_enrichment import CATEGORIES, FILES, EMPTY, CATEGORY_FIELDS, FILE_FIELDS
+        from pool_service.services.onec_nomenclature_accounts import ACCOUNT_FIELDS
         self.confirm()
         self.enterContext(patch.dict(SCHEMA, {
-            CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Code": "Edm.String", "Parent_Key": "Edm.Guid"},
+            CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Code": "Edm.String", "Parent_Key": "Edm.Guid", **dict.fromkeys(ACCOUNT_FIELDS, "Edm.Guid")},
             FILES: {**CAT, **FILE_FIELDS},
             ITEMS: {**SCHEMA[ITEMS], "ФайлКартинки_Key": "Edm.Guid", "DataVersion": "Edm.String", "КатегорияНоменклатуры_Key": "Edm.Guid"},
         }))
         fresh = PhotoEndpoint()
         fresh.objects.update(self.fresh.objects)
+        fresh.seed(CATEGORIES, Description="Шаблон учёта запасов", IsFolder=False, ТипНоменклатурыПоУмолчанию="Запас", Parent_Key=EMPTY)
         self.fresh = fresh
         self.enterContext(patch("pool_service.services.onec_write_connection.build_opener", return_value=fresh))
         raw = BytesIO()
         Image.new("RGB", (40, 30), "green").save(raw, "PNG")
         self.enterContext(patch("pool_service.avito_services_media._download", return_value=raw.getvalue()))
         card = {"name": "Тестовый товар", "unit": "шт", "article": "CHAT-PHOTO-1", "vat_category": "Общая",
-                "category": "Новая категория", "photo_url": "https://images.example.test/photo.png"}
+                "category": "Новая категория", "accounting_category": "Шаблон учёта запасов", "photo_url": "https://images.example.test/photo.png"}
         preview = self.call("request_nomenclature", card)
         self.assertFalse(preview["isError"], preview)
         self.assertEqual(preview["structuredContent"]["resolved"][0]["category"]["action"], "create")
@@ -550,10 +552,11 @@ class ChatIdentityTests(TestCase):
 
     def test_category_lookup_requires_same_chat_confirmation_and_current_access(self):
         from pool_service.services.onec_nomenclature_enrichment import CATEGORIES, CATEGORY_FIELDS, EMPTY
+        from pool_service.services.onec_nomenclature_accounts import ACCOUNT_FIELDS
         self.confirm()
-        self.enterContext(patch.dict(SCHEMA, {CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Parent_Key": "Edm.Guid"}}))
+        self.enterContext(patch.dict(SCHEMA, {CATEGORIES: {**CAT, **CATEGORY_FIELDS, "Parent_Key": "Edm.Guid", **dict.fromkeys(ACCOUNT_FIELDS, "Edm.Guid")}}))
         raw = json.dumps({"value": [{"Ref_Key": str(uuid4()), "Description": "Категория", "Parent_Key": EMPTY,
-                                    "ТипНоменклатурыПоУмолчанию": "Запас"}]}).encode()
+                                    "ТипНоменклатурыПоУмолчанию": "Запас", **dict.fromkeys(ACCOUNT_FIELDS, EMPTY)}]}).encode()
         with patch("pool_service.services.onec_write_connection.FreshWriter._call", return_value=(raw, None)) as read:
             self.assertTrue(self.call("list_nomenclature_categories", {}, chat="other-chat")["isError"])
             self.assertFalse(read.called)

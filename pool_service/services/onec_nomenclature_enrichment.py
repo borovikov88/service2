@@ -126,6 +126,12 @@ def review_enrichment(row, writer, source):
         result["category"] = {"name": name, "action": "exists" if current else "create",
                               "ref_key": guid(current["Ref_Key"]) if current else "",
                               "item_type": current["ТипНоменклатурыПоУмолчанию"] if current else item_type}
+    if source.get("item_type", "Запас") == "Запас" and (row.chat_identity_id or source.get("category") or source.get("accounting_category")):
+        from .onec_nomenclature_accounts import category_accounts
+        name = source.get("accounting_category") or source.get("category")
+        if not name:
+            raise WriteError("Для нового товара выберите категорию с настроенными счетами учёта.")
+        result["accounts"] = category_accounts(writer, name)
     if source.get("photo_url"):
         _schema(writer, ITEMS, PHOTO_FIELDS)
         _schema(writer, FILES, FILE_FIELDS)
@@ -148,7 +154,8 @@ def list_categories(authenticated, arguments):
     query = _text(arguments["query"], 100) if "query" in arguments else ""
     _check_actor(authenticated)
     writer = FreshWriter(integration_config())
-    fields = ["Ref_Key", "Description", "Parent_Key", "ТипНоменклатурыПоУмолчанию"]
+    from .onec_nomenclature_accounts import ACCOUNT_FIELDS
+    fields = ["Ref_Key", "Description", "Parent_Key", "ТипНоменклатурыПоУмолчанию", *ACCOUNT_FIELDS]
     writer.schema(CATEGORIES, fields + ["IsFolder", "DeletionMark"])
     where = "IsFolder eq false and DeletionMark eq false"
     if query:
@@ -160,7 +167,8 @@ def list_categories(authenticated, arguments):
         if any(not isinstance(r, dict) or not set(fields) <= r.keys() for r in rows):
             raise ValueError
         result = [{"ref_key": guid(r["Ref_Key"]), "name": r["Description"],
-                   "parent_ref": r["Parent_Key"], "item_type": r["ТипНоменклатурыПоУмолчанию"]} for r in rows[:100]]
+                   "parent_ref": r["Parent_Key"], "item_type": r["ТипНоменклатурыПоУмолчанию"],
+                   "stock_accounts_ready": r["ТипНоменклатурыПоУмолчанию"] == "Запас" and all(r.get(f) and r[f] != EMPTY for f in ACCOUNT_FIELDS)} for r in rows[:100]]
     except (ValueError, diagnostic.OneCDiagnosticError):
         raise TransportFailure("Не удалось прочитать категории номенклатуры.") from None
     _check_actor(authenticated)
@@ -227,6 +235,10 @@ def ensure_category(row, writer, approved, authenticated):
         return None
     current = _category(writer, plan["name"])
     body = {"Description": plan["name"], "IsFolder": False, "ТипНоменклатурыПоУмолчанию": plan["item_type"]}
+    if plan["action"] == "create" and approved.get("accounts"):
+        body.update(approved["accounts"]["values"])
+        if current:
+            current = writer.active(CATEGORIES, list(body), text_filter("Description", plan["name"]), folder=False)
     identity = {"category": article_key(plan["name"])}
     fence = OneCWriteFence.objects.filter(pk=_aux_token(writer, CATEGORIES, identity)).first()
     if current and (not fence or fence.verified_at):
