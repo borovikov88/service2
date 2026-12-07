@@ -349,6 +349,27 @@ class PoolEstimateViewsTests(TestCase):
         third = self.save(id=first["id"], expected_revision=2, snapshot=old["snapshot"]).json()
         self.assertEqual(third["revision"], 3)
 
+    def test_expired_pin_rejects_save_before_write_then_same_payload_saves(self):
+        from pool_service.models import Profile
+        from pool_service.security import SESSION_LAST_ACTIVITY_KEY, set_security_pin, timestamp_now
+        profile, _ = Profile.objects.get_or_create(user=self.owner)
+        set_security_pin(profile, "1234")
+        session = self.client.session
+        session[SESSION_LAST_ACTIVITY_KEY] = timestamp_now() - 301
+        session.save()
+        payload = json.dumps({"organization": self.org.pk, "action": "save", "snapshot": self.snapshot, "expected_revision": 0, "note": "Автосохранение"})
+        response = self.client.post(self.url, payload, content_type="application/json", HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(response.status_code, 423)
+        self.assertTrue(response.json()["locked"])
+        self.assertEqual(PoolEstimateVersion.objects.count(), 0)
+        self.assertEqual(self.client.get(self.url, HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code, 423)
+        response = self.client.post(reverse("security_unlock"), {"pin": "1234"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertTrue(response.json()["ok"])
+        response = self.client.post(self.url, payload, content_type="application/json", HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(PoolEstimateVersion.objects.count(), 1)
+        self.assertEqual(PoolEstimateVersion.objects.get().note, "Автосохранение")
+
     def test_all_endpoints_enforce_tenant_access(self):
         first = self.save().json()
         self.client.force_login(self.outsider)

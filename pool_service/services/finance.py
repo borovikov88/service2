@@ -39,15 +39,8 @@ MANAGEMENT_FINANCE_ROLES = {"owner", "admin", "accountant"}
 
 
 def can_configure_automatic_lock(user):
-    """Whether the user may opt out of automatic session locking."""
-    if not user or not user.is_authenticated:
-        return False
-    if user.is_superuser:
-        return True
-    return any(
-        access.role in MANAGEMENT_FINANCE_ROLES
-        for access in organization_accesses_for_user(user)
-    )
+    """Every signed-in user controls their own automatic-lock preference."""
+    return bool(user and user.is_authenticated)
 
 
 def automatic_lock_is_disabled(user):

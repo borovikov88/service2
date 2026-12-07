@@ -10,6 +10,7 @@
     <div class="pe-actions"><button type="button" id="pe-new" class="pe-btn">Новый расчёт</button><button type="button" id="pe-open" class="pe-btn">Сохранённые расчёты</button><button type="button" id="pe-documents" class="pe-btn">Документы для клиента</button><button type="button" id="pe-save" class="pe-btn pe-primary">Сохранить версию</button></div>
   </header>
   <div id="pe-status" class="pe-status" role="status" aria-live="polite">Подготавливаем расчёт…</div>
+  <div id="pe-autosave-status" class="pe-status" role="status" aria-live="polite">Автосохранение изменений каждые 5 минут.</div>
   <div class="pe-workspace">
     <aside class="pe-panel pe-inputs">
       <div class="pe-section-label"><span>01</span><h2 id="pe-parameters-title">Параметры бассейна</h2></div>
@@ -115,5 +116,5 @@
   <dialog id="pe-new-dialog" class="pe-dialog"><h2>Начать новый расчёт?</h2><p>Сохранить текущий расчёт перед созданием нового или удалить текущие несохранённые изменения? Сохранённые версии останутся в истории.</p><p id="pe-new-error" class="pe-error" role="alert"></p><div class="pe-dialog-actions"><button type="button" class="pe-btn pe-primary" data-new-action="save">Сохранить и создать новый</button><button type="button" class="pe-btn" data-new-action="discard">Удалить несохранённое и создать новый</button><button type="button" class="pe-btn" data-close="pe-new-dialog">Отмена — вернуться к расчёту</button></div></dialog>
   {% include "pool_service/estimates/document_dialog.html" %}
 </main>
-<script type="module" src="{% static 'pool_service/estimates/calculator.js' %}?v=material-delivery-1"></script>
+<script type="module" src="{% static 'pool_service/estimates/calculator.js' %}?v=pin-autosave-1"></script>
 {% endblock %}

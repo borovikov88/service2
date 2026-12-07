@@ -1,0 +1,32 @@
+{% load static %}
+{% if security_quick_unlock_enabled and request.resolver_match.url_name != 'security_unlock' %}
+<style>
+  #session-lock-dialog { width: min(420px, calc(100vw - 32px)); border: 0; border-radius: 20px; padding: 28px; color: #183d46; background: white; box-shadow: 0 20px 80px #0004; }
+  #session-lock-dialog::backdrop { background: #e7eef5f5; }
+  #session-lock-dialog h2 { font-size: 22px; margin: 0 0 12px; }
+  #session-lock-dialog input { font-size: 24px; letter-spacing: 12px; text-align: center; }
+  #session-lock-dialog [hidden] { display: none !important; }
+</style>
+<dialog id="session-lock-dialog" aria-labelledby="session-lock-title"
+        data-user-id="{{ request.user.pk }}"
+        data-unlock-url="{% url 'security_unlock' %}" data-lock-url="{% url 'security_lock' %}">
+  <h2 id="session-lock-title">{% if security_pin_enabled %}Введите PIN для продолжения{% else %}Разблокируйте сессию{% endif %}</h2>
+  <p>Сессия заблокирована. Введённые данные остаются на странице.</p>
+  {% if security_pin_enabled %}
+  <form data-session-pin-form>
+    {% csrf_token %}
+    <label for="session-lock-pin" class="form-label">PIN-код</label>
+    <input id="session-lock-pin" name="pin" class="form-control" type="password" inputmode="numeric"
+           pattern="[0-9]{4}" maxlength="4" autocomplete="off" required autofocus>
+    <button class="btn btn-primary w-100 mt-3" type="submit">Разблокировать</button>
+  </form>
+  {% endif %}
+  {% if security_passkey_enabled %}
+  <button type="button" class="btn btn-outline-primary w-100 mt-3" data-session-passkey>Войти с биометрией / passkey</button>
+  {% endif %}
+  <p class="text-danger mt-3 mb-0" role="alert" data-session-lock-error></p>
+  <a href="{% url 'login' %}" target="_blank" rel="noopener" data-session-login hidden>Войти в другой вкладке</a>
+  <button type="button" class="btn btn-outline-primary mt-2" data-session-resume hidden>Я вошёл — продолжить</button>
+</dialog>
+<script src="{% static 'assets/js/session-lock.js' %}?v=1"></script>
+{% endif %}
