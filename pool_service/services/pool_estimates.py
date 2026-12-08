@@ -44,6 +44,13 @@ HEATING_TYPES = {"electric", "exchanger", "heatpump"}
 HEATING_OFF = "Подогрев отключён"
 ACCESSORIES = {"circulation_pump": "Циркуляционный насос первичного контура теплообменника",
                "solenoid_valve": "Электромагнитный клапан первичного контура теплообменника"}
+DEFAULT_TABLE_LINKS = {key: key in {'bowl_work', 'bowl_materials', 'installation_work', 'extra_work'} for key in layout.IDS}
+
+
+def normalize_table_links(raw):
+    if not isinstance(raw, dict) or set(raw) - layout.IDS or any(not isinstance(value, bool) for value in raw.values()):
+        raise EstimateInputError('Некорректная связь таблиц КП.')
+    return {**DEFAULT_TABLE_LINKS, **raw}
 
 
 def heating_types(inputs):
@@ -436,7 +443,7 @@ def generate(raw):
             row["heating_type"] = heating_types(inputs)[0]
             rowsets["equipment"].insert(2, row)
         variants[key] = {"embedded_profile": embedded.DEFAULTS[key], "blocks": [{"id": bid, "title": title, "excluded": False, "reason": "", "rows": rowsets[bid]} for bid, title in BLOCKS.items() if package or bid != construction.MATERIAL_BLOCK]}
-    result = {"schema": 1, "inputs": inputs, "variants": variants, "geometry": metrics, "heating_accessories": 1, "level_system": 1, "level_shared_inlet": 1, "auxiliary_version": 1, "plaster_systems": 1, "visible_rounding": 1}
+    result = {"schema": 1, "inputs": inputs, "variants": variants, "table_links": dict(DEFAULT_TABLE_LINKS), "geometry": metrics, "heating_accessories": 1, "level_system": 1, "level_shared_inlet": 1, "auxiliary_version": 1, "plaster_systems": 1, "visible_rounding": 1}
     if package: result.update(construction_version=1, construction_quantity_version=2)
     ensure_heating_rows(result)
     works.add_works(result, fresh=True)
@@ -572,6 +579,7 @@ def normalize_snapshot(raw):
     if not isinstance(raw, dict) or raw.get("schema") != 1:
         raise EstimateInputError("Неизвестный формат расчёта.")
     result = {"schema": 1, "inputs": normalize_inputs(raw.get("inputs")), "variants": {}, "works_catalog": 1 if raw.get("works_catalog") == 1 else 0, "heating_accessories": 1 if raw.get("heating_accessories") == 1 else 0}
+    result['table_links'] = normalize_table_links(raw.get('table_links', {}))
     if raw.get('visible_rounding') == 1: result['visible_rounding'] = 1
     if 'documents' in raw:
         from .estimate_documents import normalize as normalize_documents

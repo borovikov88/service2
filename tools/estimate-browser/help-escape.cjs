@@ -26,6 +26,8 @@ const {chromium}=require('playwright');
   await page.mouse.move(1,1);
   await page.locator('h1').click();
   await button.focus();
+  check(!await panel.isVisible(),'programmatic focus remains closed');
+  await page.keyboard.press('Tab');await page.keyboard.press('Shift+Tab');
   check(await panel.isVisible(),'new focus visit opens help');
   await button.press('Enter');
   await button.press('Enter');

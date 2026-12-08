@@ -1,8 +1,10 @@
 import {renderCatalogCard} from './catalog-card.js?v=2';
 import {installDocuments} from './documents.js?v=1';
 import {productDetails,productTitle} from './product-details.js?v=1';
-import {sections as viewSections, groupFor, moveViewRow} from './layout.js?v=6';
-import {installHelp} from './help.js?v=5';
+import {sections as viewSections, groupFor, moveViewRow, syncViewOrder} from './layout.js?v=7';
+import {capturePosition, restorePosition, installQuickVariants} from './viewport.js?v=1';
+import {tableLinked, setTableLinked, applyLinkedRowChange, applyLinkedAdd, applyLinkedRowExcluded, applyLinkedTableExcluded} from './table-links.js?v=1';
+import {installHelp} from './help.js?v=6';
 import {displayNumber, money, indivisible, exactNumber, cleanNote, bindNumber, rawValue, installNumbers} from './numbers.js?v=3';
 import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, quantityRequired, moveRow} from './state.js?v=19';
 
@@ -13,6 +15,7 @@ const form = $('#pe-parameters');
 const titles = {economy: 'Эконом', standard: 'Стандарт', premium: 'Премиум'};
 installNumbers(root);
 const help = installHelp(root);
+const quickVariants = installQuickVariants(root);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char]));
 function safeImage(value) {
   try { const u = new URL(value); return u.protocol === 'https:' && u.hostname === 'shop.aqualine22.ru' && !u.username && !u.password && (!u.port || u.port === '443') && u.pathname.startsWith('/image/') ? u.href : ''; }
@@ -98,6 +101,7 @@ function status(message, error = false) {
   $('#pe-status').classList.toggle('pe-error', error);
   $('#pe-new-error').textContent = error && $('#pe-new-dialog').open ? message : '';
   $('#pe-price-error').textContent = error && $('#pe-price-dialog').open ? message : '';
+  $('#pe-row-error').textContent = error && $('#pe-row-dialog').open ? message : '';
 }
 function changed() {
   dirty = true;
@@ -191,6 +195,23 @@ function syncScope() {
     input.indeterminate=blocks.some(b=>b.excluded)&&blocks.some(b=>!b.excluded);
   });
 }
+async function acceptLinkedResult(previous, data, variant = selected) {
+ let result = data.snapshot;
+ for (const block of previous.variants[variant].blocks) {
+  const nextBlock = result.variants[variant].blocks.find(b => b.id === block.id);
+  for (const before of block.rows) {
+   const after = nextBlock?.rows.find(r => r.id === before.id);
+   if (after) result = applyLinkedRowChange(result, variant, block.id, before, after);
+  }
+ }
+ return result === data.snapshot ? result : (await api({action:'validate', snapshot:result})).snapshot;
+}
+function rowView(blockId, row) { return groupFor({id:blockId}, row); }
+function tableLinkButton(viewId) {
+ const linked = tableLinked(snapshot, viewId);
+ const label = linked ? 'Связано с другими КП. Нажмите, чтобы разъединить' : 'Изменения только в этом КП. Нажмите, чтобы связать';
+ return `<button type="button" class="pe-link pe-table-lock" data-table-link="${viewId}" aria-pressed="${linked}" aria-label="${label}" title="${label}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="${linked ? 'M8 10V7a4 4 0 0 1 8 0v3' : 'M16 10V7a4 4 0 0 0-7.5-2'}"/><path d="M12 14v3"/></svg></button>`;
+}
 function quantityMode(row) {
   return row.auto_quantity ? 'авто' : row.quantity === null ? 'не задано' : 'вручную';
 }
@@ -199,12 +220,14 @@ function renderRowCheck(row, blockId) {
   return check ? `<span>${esc(check.message)}</span>${check.can_auto ? `<button type="button" class="pe-link" data-auto-row="${row.id}" data-block="${blockId}">Подобрать автоматически</button>` : ''}` : '';
 }
 function renderTotals() {
+  const position = capturePosition(root);
   const g = snapshot.geometry;
   const prices = snapshot.prices;
   $('#pe-price-date').textContent = `Дата цен: ${prices?.checked_at ? new Date(prices.checked_at).toLocaleDateString('ru-RU') : 'не указана'}${prices?.mixed ? ' · наиболее ранняя из использованных' : ''}${prices?.manual ? ' · ручные цены проверяются отдельно' : ''}`;
   heatingFields();
   $('#pe-metrics').innerHTML = [['Объём воды', g.volume, 'м³'], ['Зеркало воды', g.surface, 'м²'], ['Площадь отделки', g.finish_area, 'м²'], ['Требуемый расход', g.required_flow, 'м³/ч'], ...(g.concrete_total ? [['Бетон чаши', g.concrete_total, 'м³']] : [])].map(([label, value, unit]) => `<div class="pe-metric"><span>${label}</span><strong>${displayNumber(value)}<small>${unit}</small></strong></div>`).join('');
   $('#pe-variants').innerHTML = Object.keys(titles).map(key => [key,snapshot.variants[key]]).map(([key, v]) => `<button type="button" class="pe-variant" role="tab" aria-selected="${key === selected}" data-variant="${key}"><strong>${titles[key]}</strong><span class="pe-brand">${{economy:'Дешёвые подходящие модели', standard:'Средний ценовой уровень', premium:'Дорогие подходящие модели'}[key]}</span><span class="pe-total">${(v.missing_prices || v.missing_quantities) && Number(v.total) === 0 ? 'Цена уточняется' : money(v.total) + ' ₽'}</span><span class="pe-price-note">${v.missing_prices || v.missing_quantities ? `Без цены: ${v.missing_prices} · без объёма: ${v.missing_quantities || 0} · сумма неполная` : 'Сумма заполненных строк'}</span></button>`).join('');
+  $('#pe-quick-variants').innerHTML = Object.entries(titles).map(([key,title]) => `<button type="button" class="pe-quick-variant" role="tab" aria-selected="${key === selected}" data-variant="${key}"><strong>${title}</strong><span>${money(snapshot.variants[key].total)} ₽</span></button>`).join('');
   const variant = snapshot.variants[selected];
   $('#pe-embedded-profile').value = variant.embedded_profile || embeddedDefaults[selected];
   const q = variant.embedded_counts;
@@ -239,19 +262,23 @@ function renderTotals() {
   }
   syncScope();
   help.refresh();
+  restorePosition(root, position);
+  quickVariants.refresh();
 }
 function renderEditor() {
+  const position = capturePosition(root);
   const variant = snapshot.variants[selected];
   const allSections=viewSections(variant);
   const sections=allSections.map(s=>({...s,blocks:s.blocks.filter(b=>b.rows.some(r=>!r.excluded&&!r.source_excluded))})).filter(s=>s.blocks.length);
   $('#pe-blocks').innerHTML = sections.map(section=>`<section class="pe-stage" data-estimate-stage="${section.id}">${section.show_title?`<h2>${section.title}</h2>`:''}`+section.blocks.map(block => {
     const rows = block.rows.filter(r => !r.excluded && !r.source_excluded);
-    return `<section class="pe-block"><div class="pe-block-head"><h3>${esc(block.title)}</h3><span class="pe-subtotal" data-subtotal="${block.id}">${money(block.subtotal)} ₽</span><button type="button" class="pe-link" data-exclude-view="${block.id}">Исключить</button></div><div class="pe-table-wrap"><table><thead><tr><th>Позиция</th><th>Кол-во</th><th>Цена, ₽</th><th>Сумма, ₽</th><th><span class="visually-hidden">Действия</span></th></tr></thead><tbody>${rows.map(row => `<tr data-order-row="${row.id}"><td class="pe-position-cell"><button type="button" class="pe-drag-handle" data-drag-row="${row.id}" data-view="${block.id}" data-block="${row.source_block}" aria-label="Переместить: ${esc(row.name)}" aria-description="Перетащите строку или используйте стрелки вверх и вниз" title="Перетащите строку; с клавиатуры — стрелки вверх/вниз">⠿</button>${thumbnail(row.catalog?.image || productImages[row.catalog?.id], row.name)}<span class="pe-row-name">${esc(productTitle(row))}</span><span class="pe-row-detail">${productDetails(row)}${row.existing ? ' · уже установлено' : ''}${row.selection_status === 'preliminary_primary' ? ' · предварительный подбор — проверить первичный контур' : ''}</span>${row.catalog?.specification_note ? `<small class="pe-help">${esc(row.catalog.specification_note)}${row.catalog.specification_source === 'https://aquaviva.nt-rt.ru/images/manuals/2-zakladnye-dlya-basseinov.pdf' ? ' <a href="https://aquaviva.nt-rt.ru/images/manuals/2-zakladnye-dlya-basseinov.pdf" target="_blank" rel="noopener">Источник</a>' : ''}</small>` : ''}${row.id==='liner_corner_2m'&&!row.catalog ? `<small class="pe-help"><a href="https://shop.aqualine22.ru/basseini/297-otdelochnye-materialy/307-lajner/krepegnyj-ugol-vneshnij-pvh-aquaviva-0050032-m.html" target="_blank" rel="noopener">Карточка уголка. Проверьте цену за отрезок 2 м.</a></small>` : ''}${row.selection_note || ['thermostat','filter_media','filter_gravel','liner','liner_corner','plaster_component'].includes(row.kind) ? `<small class="pe-help" data-selection-note="${row.id}">${esc(row.selection_note)}</small>` : ''}<div class="pe-row-check" data-row-check="${row.id}" aria-live="polite"${row.compatibility ? '' : ' hidden'}>${renderRowCheck(row, row.source_block)}</div></td><td><input class="pe-qty" data-field="quantity" data-block="${row.source_block}" data-row="${row.id}" type="number" min="0" max="1000000" step="any" value="${esc(row.quantity)}" placeholder="Уточнить" aria-label="Количество: ${esc(row.name)}"><span class="pe-row-detail">${esc(row.unit)} · <span data-quantity-mode="${row.id}">${quantityMode(row)}</span></span></td><td><input class="pe-price" data-field="price" data-block="${row.source_block}" data-row="${row.id}" type="number" min="0" max="1000000000" step="0.01" value="${esc(row.price)}" placeholder="Уточнить" aria-label="Цена: ${esc(row.name)}"><small>${esc(row.rate_source || '')}</small><small data-construction-quantity="${row.id}">${esc(cleanNote([row.construction_quantity_note, row.level_quantity_note].filter(Boolean).join(' ')))}</small><small data-construction-price="${row.id}">${esc(cleanNote(row.construction_price_note))}</small><small data-price-conversion="${row.id}">${esc(cleanNote(row.price_conversion_note))}</small></td><td class="pe-row-amount" data-amount="${row.id}">${money(row.amount)}</td><td class="pe-row-actions"><div class="pe-actions-inline">${!isWork(row) ? `<button type="button" class="pe-link" data-shop="${row.id}" data-block="${row.source_block}" aria-label="Выбрать товар: ${esc(row.name)}" title="Каталог"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></button>` : ''}<button type="button" class="pe-link" data-edit="${row.id}" data-block="${row.source_block}" aria-label="Изменить: ${esc(row.name)}">✎</button><button type="button" class="pe-link" data-copy-row="${row.id}" data-block="${row.source_block}" aria-label="Добавить в другие КП: ${esc(row.name)}" title="Добавить в другие КП"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3M11 14h6m-3-3v6"/></svg></button><button type="button" class="pe-link" data-exclude-row="${row.id}" data-block="${row.source_block}" aria-label="Исключить: ${esc(row.name)}">×</button></div></td></tr>`).join('')}</tbody></table></div><button type="button" class="pe-link pe-add" data-add-view="${block.id}">+ Добавить позицию</button></section>`;
+    return `<section class="pe-block" data-view-table="${block.id}"><div class="pe-block-head"><h3>${esc(block.title)}</h3><span class="pe-subtotal" data-subtotal="${block.id}">${money(block.subtotal)} ₽</span>${tableLinkButton(block.id)}<button type="button" class="pe-link" data-exclude-view="${block.id}">Исключить</button></div><div class="pe-table-wrap"><table><thead><tr><th>Позиция</th><th>Кол-во</th><th>Цена, ₽</th><th>Сумма, ₽</th><th><span class="visually-hidden">Действия</span></th></tr></thead><tbody>${rows.map(row => `<tr data-order-row="${row.id}"><td class="pe-position-cell"><button type="button" class="pe-drag-handle" data-drag-row="${row.id}" data-view="${block.id}" data-block="${row.source_block}" aria-label="Переместить: ${esc(row.name)}" aria-description="Перетащите строку или используйте стрелки вверх и вниз" title="Перетащите строку; с клавиатуры — стрелки вверх/вниз">⠿</button>${thumbnail(row.catalog?.image || productImages[row.catalog?.id], row.name)}<span class="pe-row-name">${esc(productTitle(row))}</span><span class="pe-row-detail">${productDetails(row)}${row.existing ? ' · уже установлено' : ''}${row.selection_status === 'preliminary_primary' ? ' · предварительный подбор — проверить первичный контур' : ''}</span>${row.catalog?.specification_note ? `<small class="pe-help">${esc(row.catalog.specification_note)}${row.catalog.specification_source === 'https://aquaviva.nt-rt.ru/images/manuals/2-zakladnye-dlya-basseinov.pdf' ? ' <a href="https://aquaviva.nt-rt.ru/images/manuals/2-zakladnye-dlya-basseinov.pdf" target="_blank" rel="noopener">Источник</a>' : ''}</small>` : ''}${row.id==='liner_corner_2m'&&!row.catalog ? `<small class="pe-help"><a href="https://shop.aqualine22.ru/basseini/297-otdelochnye-materialy/307-lajner/krepegnyj-ugol-vneshnij-pvh-aquaviva-0050032-m.html" target="_blank" rel="noopener">Карточка уголка. Проверьте цену за отрезок 2 м.</a></small>` : ''}${row.selection_note || ['thermostat','filter_media','filter_gravel','liner','liner_corner','plaster_component'].includes(row.kind) ? `<small class="pe-help" data-selection-note="${row.id}">${esc(row.selection_note)}</small>` : ''}<div class="pe-row-check" data-row-check="${row.id}" aria-live="polite"${row.compatibility ? '' : ' hidden'}>${renderRowCheck(row, row.source_block)}</div></td><td><input class="pe-qty" data-field="quantity" data-block="${row.source_block}" data-row="${row.id}" type="number" min="0" max="1000000" step="any" value="${esc(row.quantity)}" placeholder="Уточнить" aria-label="Количество: ${esc(row.name)}"><span class="pe-row-detail">${esc(row.unit)} · <span data-quantity-mode="${row.id}">${quantityMode(row)}</span></span></td><td><input class="pe-price" data-field="price" data-block="${row.source_block}" data-row="${row.id}" type="number" min="0" max="1000000000" step="0.01" value="${esc(row.price)}" placeholder="Уточнить" aria-label="Цена: ${esc(row.name)}"><small>${esc(row.rate_source || '')}</small><small data-construction-quantity="${row.id}">${esc(cleanNote([row.construction_quantity_note, row.level_quantity_note].filter(Boolean).join(' ')))}</small><small data-construction-price="${row.id}">${esc(cleanNote(row.construction_price_note))}</small><small data-price-conversion="${row.id}">${esc(cleanNote(row.price_conversion_note))}</small></td><td class="pe-row-amount" data-amount="${row.id}">${money(row.amount)}</td><td class="pe-row-actions"><div class="pe-actions-inline">${!isWork(row) ? `<button type="button" class="pe-link" data-shop="${row.id}" data-block="${row.source_block}" aria-label="Выбрать товар: ${esc(row.name)}" title="Каталог"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></button>` : ''}<button type="button" class="pe-link" data-edit="${row.id}" data-block="${row.source_block}" aria-label="Изменить: ${esc(row.name)}">✎</button><button type="button" class="pe-link" data-copy-row="${row.id}" data-block="${row.source_block}" aria-label="Добавить в другие КП: ${esc(row.name)}" title="Добавить в другие КП"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3M11 14h6m-3-3v6"/></svg></button><button type="button" class="pe-link" data-exclude-row="${row.id}" data-block="${row.source_block}" aria-label="Исключить: ${esc(row.name)}">×</button></div></td></tr>`).join('')}</tbody></table></div><button type="button" class="pe-link pe-add" data-add-view="${block.id}">+ Добавить позицию</button></section>`;
   }).join('')+'</section>').join('') + `<div class="pe-add-destination"><label>Добавить позицию в блок<select id="pe-add-view">${allSections.flatMap(s=>s.blocks).map(b=>`<option value="${b.id}">${esc(b.title)}</option>`).join('')}</select></label><button type="button" class="pe-btn" data-add-selected>Добавить позицию</button></div>`;
   const excluded = variant.blocks.filter(b => b.excluded || b.rows.some(r => r.excluded));
   $('#pe-excluded-count').textContent = `(${excluded.reduce((sum, b) => sum + (b.excluded ? 1 : b.rows.filter(r => r.excluded).length), 0)})`;
   $('#pe-excluded-content').innerHTML = excluded.map(b => `${b.excluded ? `<div class="pe-excluded-item"><div><strong>${esc(b.title)}</strong><small>${esc(b.reason)} · ${b.rows.length} позиций</small></div><button type="button" class="pe-link" data-restore-block="${b.id}">Вернуть блок</button></div>` : ''}${b.rows.filter(r => b.excluded || r.excluded).map(r => `<div class="pe-excluded-item"><div>${esc(r.name)}<small>${esc(r.quantity)} ${esc(r.unit)} · цена ${money(r.price)} ₽ · ${esc(r.reason || b.reason)}${r.existing ? ' · уже установлено' : ''}</small></div><button type="button" class="pe-link" data-restore-row="${r.id}" data-block="${b.id}">Вернуть строку</button></div>`).join('')}`).join('') || '<p class="pe-help">Исключённых позиций нет. Их можно будет вернуть с прежними количеством и ценой.</p>';
   renderTotals();
+  restorePosition(root, position);
 }
 function renderHistory() {
   $('#pe-history-list').innerHTML = versions.map(v => `<div class="pe-history-row"><div><strong>Версия ${v.number}</strong> · ${stamp(v.created_at)} · ${esc(v.created_by?.name || 'Автор не указан')}<small>${esc(v.note || 'Без комментария')}</small></div><div><button type="button" class="pe-link" data-version="${v.number}">Открыть копию</button><a class="pe-link" href="${location.pathname}${encodeURIComponent(projectId)}/versions/${v.number}/documents/" target="_blank" rel="noopener">Печать / PDF</a></div></div>`).join('') || 'После первого сохранения здесь появится версия 1.';
@@ -347,9 +374,10 @@ function finishOrder(viewId, rowId, targetIndex) {
   if(from<0||targetIndex<0||targetIndex>=rows.length||targetIndex===from)return;
   const direction=targetIndex>from?1:-1;
   while(from!==targetIndex && moveViewRow(snapshot.variants[selected],viewId,rowId,direction))from+=direction;
+  syncViewOrder(snapshot, selected, viewId, rowId);
   clearTimeout(timer);sequence++;changed();renderEditor();queueValidation();
   [...root.querySelectorAll('[data-drag-row]')].find(b=>b.dataset.dragRow===rowId)?.focus({preventScroll:true});
-  status('Строка перемещена в текущей таблице этого КП. Есть несохранённые изменения.');
+  status('Порядок этой строки обновлён в КП, где она есть. Есть несохранённые изменения.');
 }
 function endRowDrag(commit) {
   const drag = rowDrag;
@@ -419,7 +447,9 @@ root.addEventListener('change', event => {
   const el = event.target;
   if (el.dataset.field && snapshot) {
     if (!el.reportValidity()) return;
-    const row = snapshot.variants[selected].blocks.find(b => b.id === el.dataset.block).rows.find(r => r.id === el.dataset.row);
+    const candidate = structuredClone(snapshot);
+    const row = candidate.variants[selected].blocks.find(b => b.id === el.dataset.block).rows.find(r => r.id === el.dataset.row);
+    const before = structuredClone(row);
     const value = rawValue(el) === '' && (el.dataset.field === 'price' || isWork(row)) ? null : rawValue(el);
     if (String(row[el.dataset.field] ?? '') === String(value ?? '')) return;
     if (el.dataset.field === 'price' && isWork(row) && !samePrice(row.price, value)) {
@@ -430,6 +460,8 @@ root.addEventListener('change', event => {
     if (el.dataset.field === 'quantity') { row.quantity_edited = true; row.auto_quantity = false; row.quantity_stale = false; row.selection_locked = true; if (row.catalog) row.catalog.selection = 'manual'; }
     const mode = root.querySelector(`[data-quantity-mode="${row.id}"]`);
     if (mode) mode.textContent = quantityMode(row);
+    try { snapshot = applyLinkedRowChange(candidate, selected, el.dataset.block, before, row); }
+    catch (error) { renderEditor(); status(error.message,true); return; }
     changed(); queueValidation();
   }
   if (el.dataset.scope && snapshot) {
@@ -444,7 +476,16 @@ root.addEventListener('click', event => {
   if (el.dataset.image) { openImage(el.dataset.image, el.dataset.imageName); return; }
   if (el.dataset.project) { loadProject(el.dataset.project); return; }
   if (!snapshot) return;
-  if (el.dataset.variant) { selected = el.dataset.variant; renderEditor(); }
+  if (el.dataset.variant) {
+    const position = capturePosition(root), quick = Boolean(el.closest('#pe-quick-variants'));
+    selected = el.dataset.variant; renderEditor(); restorePosition(root, position);
+    root.querySelector(`${quick ? '#pe-quick-variants' : '#pe-variants'} [data-variant="${selected}"]`)?.focus({preventScroll:true});
+    return;
+  }
+  if (el.dataset.tableLink) {
+    setTableLinked(snapshot, el.dataset.tableLink, !tableLinked(snapshot, el.dataset.tableLink));
+    changed(); renderEditor(); queueValidation(); return;
+  }
   if (el.dataset.version) loadProject(projectId, el.dataset.version);
   if(el.dataset.excludeView){askScope(null,null,true,el.dataset.excludeView);return;}
   const destinations={bowl_work:'construction',bowl_materials:snapshot.construction_version?'construction_materials':'construction',embedded:'embedded',equipment:'equipment',materials:'finish',installation_work:'finish',extra_materials:'options',extra_work:'options'};
@@ -473,7 +514,7 @@ root.addEventListener('click', event => {
     const deliveryCode = ['delivery_sand','delivery_concrete','delivery_rebar','delivery_gravel'].find(code => [rowBeingEdited.work_code,rowBeingEdited.id].includes(code));
     if (snapshot.delivery_version === 1 && rowBeingEdited.kind === 'work' && !rowBeingEdited.basis && deliveryCode) rowBeingEdited.basis = deliveryCode;
     if(el.dataset.addWork==='true')rowBeingEdited.kind='work';
-    const edit = $('#pe-row-form'); edit.reset();
+    const edit = $('#pe-row-form'); edit.reset(); $('#pe-row-error').textContent='';
     edit.querySelector('[type=submit]').textContent=el.dataset.edit?'Применить к текущей смете':'Продолжить';
     edit.elements.row_id.value = rowBeingEdited.id; edit.elements.block_id.value = block.id;
     for (const key of ['name', 'unit', 'brand', 'model', 'kind', 'quantity', 'price']) edit.elements.namedItem(key).value = rowBeingEdited[key] ?? '';
@@ -559,27 +600,32 @@ $('#pe-row-form').addEventListener('submit', event => {
   const block = snapshot.variants[selected].blocks.find(b => b.id === f.elements.block_id.value);
   const index = block.rows.findIndex(r => r.id === row.id);
   if (index < 0 && block.rows.length >= 100) { status('В блоке допускается до 100 строк.', true); return; }
-  const commit = () => { if (index < 0) block.rows.push(row); else block.rows[index] = row; $('#pe-row-dialog').close(); };
   if (index < 0) {
     clearTimeout(timer); sequence++;
     addRowTarget={variant:selected,blockId:block.id,row};
     $('#pe-add-row-target').textContent=row.name;
     $('#pe-add-row-error').textContent='';
+    if (tableLinked(snapshot, rowView(block.id, row))) { void commitAddedRow(true); return; }
     $('#pe-add-row-dialog').showModal(); return;
   }
   if (isWork(row) && !samePrice(rowBeingEdited.price, row.price)) {
     askWorkPrice(block.id, row, row.price, row); return;
   }
-  commit(); changed(); renderEditor(); queueValidation();
+  const candidate = structuredClone(snapshot);
+  candidate.variants[selected].blocks.find(b=>b.id===block.id).rows[index]=row;
+  try { snapshot = applyLinkedRowChange(candidate,selected,block.id,rowBeingEdited,row); }
+  catch (error) { status(error.message,true); return; }
+  $('#pe-row-dialog').close(); changed(); renderEditor(); queueValidation();
 });
-root.addEventListener('click',async event=>{
- const button=event.target.closest('[data-add-row-choice]');
- if(!button||busy||!addRowTarget)return;
- const target=addRowTarget,all=button.dataset.addRowChoice==='all';
+async function commitAddedRow(all) {
+ if (busy || !addRowTarget) return;
+ const target=addRowTarget;
  await run(async()=>{
   clearTimeout(timer);sequence++;
   try{
-   const candidate=addRow(snapshot,target.variant,target.blockId,target.row,all);
+   const candidate=tableLinked(snapshot,rowView(target.blockId,target.row))
+    ? applyLinkedAdd(snapshot,target.variant,target.blockId,target.row)
+    : addRow(snapshot,target.variant,target.blockId,target.row,all);
    let data;
    if(isWork(target.row)&&target.row.price!==null){
     for(const [key,v] of Object.entries(candidate.variants))if(all||key===target.variant){
@@ -590,8 +636,12 @@ root.addEventListener('click',async event=>{
    snapshot=data.snapshot;addRowTarget=null;
    $('#pe-add-row-dialog').close();$('#pe-row-dialog').close();
    changed();renderEditor();status(all?'Позиция добавлена во все три КП.':'Позиция добавлена в текущее КП.');
-  }catch(error){$('#pe-add-row-error').textContent=error.message;}
+  }catch(error){$('#pe-add-row-error').textContent=error.message;if(!$('#pe-add-row-dialog').open)status(error.message,true);}
  });
+}
+root.addEventListener('click', event => {
+ const button = event.target.closest('[data-add-row-choice]');
+ if (button) void commitAddedRow(button.dataset.addRowChoice === 'all');
 });
 $('#pe-add-row-dialog').addEventListener('cancel',event=>{if(busy)event.preventDefault();});
 $('#pe-add-row-dialog').addEventListener('close',()=>{if(!$('#pe-add-row-dialog').open)addRowTarget=null;});
@@ -616,7 +666,9 @@ $('#pe-copy-row-dialog').addEventListener('cancel', event => { if (busy) event.p
 $('#pe-copy-row-dialog').addEventListener('close', () => { rowCopyTarget = null; });
 function askWorkPrice(blockId, row, price, draftRow = null) {
   clearTimeout(timer); sequence++;
-  priceTarget = {variant: selected, blockId, source: structuredClone(row), price, draftRow};
+  priceTarget = {variant: selected, blockId, source: structuredClone(row), price, draftRow,
+    before:structuredClone(snapshot.variants[selected].blocks.find(b=>b.id===blockId).rows.find(r=>r.id===row.id))};
+  if (tableLinked(snapshot, rowView(blockId, row))) { void commitWorkPrice(true); return; }
   const matches = workPriceTargets(snapshot, selected, blockId, row);
   const other = matches.filter(t => t.variant !== selected).map(t => titles[t.variant]);
   $('#pe-price-dialog [data-price-choice=one]').hidden = Boolean(snapshot.construction_version && blockId==='construction');
@@ -627,20 +679,34 @@ function askWorkPrice(blockId, row, price, draftRow = null) {
   $('#pe-price-error').textContent = '';
   $('#pe-price-dialog').showModal();
 }
-root.addEventListener('click', async event => {
-  const button = event.target.closest('[data-price-choice]');
-  if (!button || busy || !priceTarget) return;
+async function commitWorkPrice(all) {
+  if (busy || !priceTarget) return;
   const target = priceTarget;
-  await run(async () => {
+  const succeeded = await run(async () => {
     clearTimeout(timer); sequence++;
+    const preview = structuredClone(snapshot);
+    const previewBlock = preview.variants[target.variant].blocks.find(b=>b.id===target.blockId);
+    const previewIndex = previewBlock.rows.findIndex(r=>r.id===target.source.id);
+    const previewRow = structuredClone(target.draftRow || previewBlock.rows[previewIndex]);
+    previewRow.price = target.price; previewBlock.rows[previewIndex]=previewRow;
+    // Reject a failed linked edit before the work-rate endpoint can store defaults.
+    applyLinkedRowChange(preview,target.variant,target.blockId,target.before,previewRow);
     const data = await api({action: 'work_price', snapshot, variant: target.variant, block: target.blockId,
-      row: target.source.id, price: target.price, all: button.dataset.priceChoice === 'all', draft_row: target.draftRow});
+      row: target.source.id, price: target.price, all, draft_row: target.draftRow});
     snapshot = data.snapshot;
+    const after = snapshot.variants[target.variant].blocks.find(b=>b.id===target.blockId).rows.find(r=>r.id===target.source.id);
+    const linked = applyLinkedRowChange(snapshot, target.variant, target.blockId, target.before, after);
+    if (linked !== snapshot) snapshot = (await api({action:'validate',snapshot:linked})).snapshot;
     if (target.draftRow) $('#pe-row-dialog').close();
     priceTarget = null; $('#pe-price-dialog').close();
     changed(); renderEditor();
     status(data.remembered ? 'Расценка применена и сохранена для следующих расчётов.' : 'Цена изменена в выбранных КП. Сохранённые расценки для новых расчётов не снижены.');
   });
+  if (!succeeded && !$('#pe-price-dialog').open) priceTarget = null;
+}
+root.addEventListener('click', event => {
+ const button=event.target.closest('[data-price-choice]');
+ if(button)void commitWorkPrice(button.dataset.priceChoice==='all');
 });
 $('#pe-price-dialog').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 $('#pe-price-dialog').addEventListener('close', () => {
@@ -712,6 +778,17 @@ async function searchProjects() {
 $('#pe-open').addEventListener('click', () => { $('#pe-projects-dialog').showModal(); searchProjects(); });
 $('#pe-project-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(searchProjects, 300); });
 function askScope(blockId,rowId,excluded,viewId=null){
+  const sourceRow = rowId && snapshot.variants[selected].blocks.find(b=>b.id===blockId)?.rows.find(r=>r.id===rowId);
+  const linkedView = viewId || (sourceRow && rowView(blockId,sourceRow));
+  if (linkedView && tableLinked(snapshot, linkedView)) {
+    try { snapshot = rowId ? applyLinkedRowExcluded(snapshot,selected,blockId,rowId,excluded)
+      : applyLinkedTableExcluded(snapshot,selected,linkedView,excluded); }
+    catch (error) { status(error.message,true); return; }
+    changed(); renderEditor(); queueValidation(); return;
+  }
+  if (blockId==='construction' && !rowId && tableLinked(snapshot,'bowl_work') && tableLinked(snapshot,'bowl_materials')) {
+    setConstructionExcluded(snapshot,selected,excluded,true); changed();renderEditor();queueValidation();return;
+  }
   const block=snapshot.variants[selected].blocks.find(b=>b.id===blockId);
   const view=viewId&&viewSections(snapshot.variants[selected]).flatMap(s=>s.blocks).find(b=>b.id===viewId);
   scopeTarget={variant:selected,blockId,rowId,excluded,viewId};
@@ -789,6 +866,7 @@ root.addEventListener('click', async event => {
   const target = {...catalogTarget};
   await run(async () => {
     clearTimeout(timer); sequence++;
+    const previous = snapshot;
     const candidate = target.draft ? addRow(snapshot, target.variant, target.block, target.draft, false) : snapshot;
     const data = await api({action: 'catalog_apply', snapshot: candidate, block:target.block, row:target.row, variant:target.variant, product_id: button.dataset.catalogProduct});
     if (target.draft) {
@@ -802,7 +880,7 @@ root.addEventListener('click', async event => {
       $('#pe-catalog-dialog').close();
       return;
     }
-    snapshot = data.snapshot; changed(); renderEditor(); showCatalogStatus(data);
+    snapshot = await acceptLinkedResult(previous, data, target.variant); changed(); renderEditor(); showCatalogStatus(data);
     $('#pe-catalog-dialog').close();
     status('Товар и цена перенесены в смету. Проверьте количество, единицу измерения и предупреждения.');
   });
@@ -812,10 +890,11 @@ async function repairRow(block, row) {
   const variant = selected;
   await run(async () => {
     clearTimeout(timer); sequence++;
+    const previous = snapshot;
     const data = await api({action: 'compatibility_auto', snapshot, variant, block, row});
-    snapshot = data.snapshot; changed(); renderEditor();
+    snapshot = await acceptLinkedResult(previous, data, variant); changed(); renderEditor();
     if (data.catalog_status) showCatalogStatus(data);
-    status('Позиция подобрана только в выбранном КП. Проверьте результат и сохраните новую версию.');
+    status('Позиция подобрана с учётом связи таблицы. Проверьте результат и сохраните новую версию.');
   });
 }
 $('#pe-catalog-auto').addEventListener('click', async () => {

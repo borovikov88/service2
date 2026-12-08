@@ -29,3 +29,60 @@ export function moveViewRow(variant,viewId,rowId,direction){
  const a=visible[from].i,b=visible[to].i;[ids[a],ids[b]]=[ids[b],ids[a]];
  variant.view_order??={};variant.view_order[viewId]=ids;return true;
 }
+
+const pinned=row=>['pvc_embedded','piping'].includes(row.id);
+const visible=row=>!row.excluded&&!row.source_excluded;
+const viewFor=(variant,viewId)=>sections(variant).flatMap(stage=>stage.blocks).find(block=>block.id===viewId);
+function sharedRow(source,sourceRows,sourceVariant,targetRows,targetVariant){
+ const exact=targetRows.filter(row=>row.id===source.id);
+ if(exact.length)return exact.length===1?exact[0]:null;
+ let sourceMatches=[],targetMatches=[];
+ if(source.embedded_role&&sourceVariant.embedded_profile&&source.embedded_profile===sourceVariant.embedded_profile&&targetVariant.embedded_profile){
+  sourceMatches=sourceRows.filter(row=>row.embedded_role===source.embedded_role&&row.embedded_profile===sourceVariant.embedded_profile);
+  targetMatches=targetRows.filter(row=>row.embedded_role===source.embedded_role&&row.embedded_profile===targetVariant.embedded_profile);
+ }else if(source.work_code&&isWork(source)){
+  sourceMatches=sourceRows.filter(row=>isWork(row)&&row.work_code===source.work_code);
+  targetMatches=targetRows.filter(row=>isWork(row)&&row.work_code===source.work_code);
+ }
+ return sourceMatches.length===1&&targetMatches.length===1?targetMatches[0]:null;
+}
+
+// Call once after the source drag finishes. Only the moved row's relative
+// position among shared visible rows is copied; hidden slots and row data stay put.
+export function syncViewOrder(snapshot,variantKey,viewId,rowId){
+ const sourceVariant=snapshot?.variants?.[variantKey];if(!sourceVariant)return false;
+ const sourceView=viewFor(sourceVariant,viewId),sourceRows=sourceView?.rows||[];
+ const sourceVisible=sourceRows.filter(row=>visible(row)&&!pinned(row));
+ const sourceIndex=sourceVisible.findIndex(row=>row.id===rowId);if(sourceIndex<0)return false;
+ const source=sourceVisible[sourceIndex];let changed=false;
+ for(const [key,targetVariant] of Object.entries(snapshot.variants)){
+  if(key===variantKey)continue;
+  const targetView=viewFor(targetVariant,viewId);if(!targetView)continue;
+  const targetRows=targetView.rows,target=sharedRow(source,sourceRows,sourceVariant,targetRows,targetVariant);
+  if(!target||!visible(target)||pinned(target))continue;
+  const movable=targetRows.filter(row=>visible(row)&&!pinned(row));
+  const from=movable.findIndex(row=>row.id===target.id);
+  const anchor=direction=>{
+   for(let index=sourceIndex+direction;index>=0&&index<sourceVisible.length;index+=direction){
+    const match=sharedRow(sourceVisible[index],sourceRows,sourceVariant,targetRows,targetVariant);
+    if(match&&match.id!==target.id&&visible(match)&&!pinned(match))return {index:movable.findIndex(row=>row.id===match.id),distance:Math.abs(index-sourceIndex)};
+   }
+   return null;
+  };
+  const before=anchor(-1),after=anchor(1);let to=from;
+  if(before&&after&&before.index>after.index){
+   // Divergent existing anchor order cannot satisfy both; use the nearest one.
+   to=before.distance<=after.distance?before.index+(from>before.index?1:0):after.index-(from<after.index?1:0);
+  }else if(before&&from<before.index){
+   to=before.index;
+  }else if(after&&from>after.index){
+   to=after.index;
+  }
+  if(to===from)continue;
+  const reordered=movable.map(row=>row.id);reordered.splice(from,1);reordered.splice(to,0,target.id);
+  let index=0;
+  const order=targetRows.map(row=>visible(row)&&!pinned(row)?reordered[index++]:row.id);
+  targetVariant.view_order??={};targetVariant.view_order[viewId]=order;changed=true;
+ }
+ return changed;
+}
