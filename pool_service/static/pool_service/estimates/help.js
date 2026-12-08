@@ -10,7 +10,7 @@ export function installHelp(root) {
   panel.id='pe-help-popover'; panel.className='pe-help-popover'; panel.setAttribute('popover','manual');
   panel.setAttribute('role','region'); panel.setAttribute('aria-label','Подробности подсказки');
   root.append(panel);
-  let active=null, pinned=false, timer, restoring=false;
+  let active=null, pinned=false, timer, restoring=false, keyboardFocus=false, keyboardTimer;
   function close(restore=false, dismissed=false) {
     clearTimeout(timer); const previous=active; active=null; pinned=false;
     // Hiding an overlapping panel can deliver pointerenter/focus to its trigger
@@ -80,8 +80,14 @@ export function installHelp(root) {
       const next=controls[controls.indexOf(active.button)+1];close();next?.focus();
     }
   });
-  doc.addEventListener('pointerdown',event=>{if(active&&!panel.contains(event.target)&&!active.button.contains(event.target))close();},true);
-  doc.addEventListener('keydown',event=>{if(event.key==='Escape'&&active){event.preventDefault();event.stopPropagation();close(true,true);}},true);
+  doc.addEventListener('pointerdown',event=>{keyboardFocus=false;if(active&&!panel.contains(event.target)&&!active.button.contains(event.target))close();},true);
+  doc.addEventListener('keydown',event=>{
+    // Modal autofocus and focus() are not requests for help. Only the next
+    // keyboard navigation focus may open it; clicks/hover remain explicit.
+    keyboardFocus=event.key==='Tab';clearTimeout(keyboardTimer);
+    if(keyboardFocus)keyboardTimer=setTimeout(()=>{keyboardFocus=false;},0);
+    if(event.key==='Escape'&&active){event.preventDefault();event.stopPropagation();close(true,true);}
+  },true);
   doc.addEventListener('scroll',()=>{if(active)position();},true);
   window.addEventListener('resize',position);
   window.visualViewport?.addEventListener('resize',position);
@@ -156,7 +162,7 @@ export function installHelp(root) {
         attachHelp(anchor,button,warning);
         button.addEventListener('pointerenter',event=>{if(event.pointerType==='mouse'&&!group.pointerDismissed)open(group);});
         button.addEventListener('pointerleave',()=>{group.pointerDismissed=false;laterClose();});
-        button.addEventListener('focus',()=>{if(!restoring&&!group.focusDismissed)open(group);});
+        button.addEventListener('focus',()=>{if(keyboardFocus&&!restoring&&!group.focusDismissed)open(group);});
         button.addEventListener('blur',()=>{group.focusDismissed=false;laterClose();});
         button.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();if(active===group&&pinned)close(false,true);else {group.pointerDismissed=false;group.focusDismissed=false;open(group,true);}});
         button.addEventListener('keydown',event=>{if(event.key==='Tab'&&!event.shiftKey&&active===group){event.preventDefault();panel.querySelector('button,a')?.focus();}});
