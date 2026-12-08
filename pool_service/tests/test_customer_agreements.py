@@ -34,6 +34,7 @@ class CustomerAgreementsTests(TestCase):
     def setUp(self):
         self.client.force_login(self.owner)
         self.url = reverse("customer_agreements") + f"?org_id={self.org.pk}"
+        self.create_url = reverse("customer_agreement_create") + f"?org_id={self.org.pk}"
 
     def form(self, **kwargs):
         return dict(action="preview", counterparty=self.customer.pk, template=TEMPLATE,
@@ -55,9 +56,44 @@ class CustomerAgreementsTests(TestCase):
         self.assertNotContains(overview, self.url)
         self.assertEqual(self.client.get(self.url).status_code, 403)
 
+    def test_registry_and_creation_are_separate(self):
+        registry = self.client.get(self.url)
+        self.assertContains(registry, self.create_url)
+        self.assertContains(registry, 'target="_blank" rel="noopener"')
+        self.assertContains(registry, "Применить фильтры")
+        self.assertNotContains(registry, "counterparty-search")
+        creation = self.client.get(self.create_url)
+        self.assertContains(creation, "Новый договор")
+        self.assertContains(creation, "counterparty-search")
+        self.assertNotContains(creation, "agreement-list")
+        self.assertEqual(CustomerAgreementDraft.objects.count(), 0)
+        self.client.force_login(self.outside)
+        self.assertEqual(self.client.get(self.create_url).status_code, 403)
+
+    def test_registry_filters_keep_scope_and_preview_links(self):
+        for year in (2027, 2028):
+            form = self.form()
+            form.update(year=year, months=[1])
+            token = self.client.post(self.create_url, form).context["preview_token"]
+            self.client.post(self.create_url, {"action": "save", "preview_token": token})
+        draft = CustomerAgreementDraft.objects.get(snapshot__year=2027)
+        response = self.client.get(reverse("customer_agreements"), {"year": 2027, "q": "Тестовое", "org_id": self.org.pk})
+        self.assertEqual(list(response.context["page"]), [draft])
+        self.assertContains(response, 'year=2027')
+        self.assertContains(response, 'q=%D0%A2')
+        result = self.client.get(self.url + f"&year=2027&selected={draft.pk}")
+        self.assertEqual(result.context["selected"], draft)
+        self.assertContains(result, "Скачать Word")
+        self.assertEqual(self.client.get(self.url + f"&year=2028&selected={draft.pk}").status_code, 404)
+        self.assertContains(self.client.get(self.url + "&created_from=2099-01-01"), "договоры не найдены")
+        self.assertContains(self.client.get(self.url + "&created_from=2027-02-01&created_to=2027-01-01"),
+                            "Конец периода не может быть раньше начала")
+        self.client.force_login(self.manager)
+        self.assertEqual(list(self.client.get(self.url + "&year=2027").context["page"]), [])
+
     def test_preview_print_save_and_word(self):
         form = self.form()
-        preview = self.client.post(self.url, form)
+        preview = self.client.post(self.create_url, form)
         self.assertEqual(preview.status_code, 200)
         docs = preview.context["previews"]
         self.assertEqual([doc["total"] for doc in docs], ["44001.00", "33000.75"])
@@ -65,12 +101,12 @@ class CustomerAgreementsTests(TestCase):
         self.assertEqual([doc["end"] for doc in docs], ["30.04.2027", "31.12.2027"])
         self.assertContains(preview, "включая все необходимые химические реагенты", count=2)
         token = preview.context["preview_token"]
-        printed = self.client.post(self.url, {"action": "print", "preview_token": token})
+        printed = self.client.post(self.create_url, {"action": "print", "preview_token": token})
         self.assertContains(printed, "ЧЕРНОВИК · НЕ ПОДПИСАН", count=2)
         self.assertContains(printed, "Сохранить как PDF")
         self.assertEqual(CustomerAgreementDraft.objects.count(), 0)
-        first = self.client.post(self.url, {"action": "save", "preview_token": token})
-        repeated = self.client.post(self.url, {"action": "save", "preview_token": token})
+        first = self.client.post(self.create_url, {"action": "save", "preview_token": token})
+        repeated = self.client.post(self.create_url, {"action": "save", "preview_token": token})
         self.assertEqual(first.url, repeated.url)
         self.assertEqual(CustomerAgreementDraft.objects.count(), 2)
         drafts = list(CustomerAgreementDraft.objects.order_by("part"))

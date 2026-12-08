@@ -1,3 +1,4 @@
+.agreement-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:.5rem}.agreement-filters>div{min-width:0}
 .agreement-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:1rem;align-items:start}
 .agreement-panel{border:1px solid var(--bs-border-color,#ccd4db);border-radius:.7rem;padding:1rem;margin-bottom:1rem;min-width:0}
 .agreement-preview{position:sticky;top:1rem;max-height:calc(100vh - 2rem);overflow:auto;scroll-margin-top:1rem}

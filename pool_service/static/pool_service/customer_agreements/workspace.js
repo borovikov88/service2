@@ -72,32 +72,4 @@
     form.elements.grouping.addEventListener("change", toggle);
     toggle();
   }
-  const search = document.querySelector("[data-agreement-search]");
-  if (search) {
-    let timer, request;
-    const input = search.querySelector('input[type="search"]');
-    search.addEventListener("submit", (event) => event.preventDefault());
-    input.addEventListener("input", () => {
-      clearTimeout(timer);
-      request?.abort();
-      timer = setTimeout(async () => {
-        request = new AbortController();
-        const url = new URL(location.href);
-        url.searchParams.delete("page");
-        const q = input.value.trim();
-        if (q) url.searchParams.set("q", q);
-        else url.searchParams.delete("q");
-        try {
-          const response = await fetch(url, {signal: request.signal});
-          if (!response.ok || response.redirected) return;
-          const html = await response.text();
-          const list = new DOMParser().parseFromString(html, "text/html").querySelector("#agreement-list");
-          if (list) {
-            document.querySelector("#agreement-list").replaceWith(list);
-            history.replaceState(null, "", url);
-          }
-        } catch { /* Leave the last successful list visible. */ }
-      }, 300);
-    });
-  }
 })();

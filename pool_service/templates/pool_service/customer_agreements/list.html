@@ -2,19 +2,19 @@
 <div id="agreement-list">
   <ul class="list-group" aria-label="Договоры">
   {% for draft in page %}
-    <li class="list-group-item"><a href="{{ base }}&amp;selected={{ draft.pk }}&amp;page={{ page.number }}{% if query %}&amp;q={{ query|urlencode }}{% endif %}#agreement-preview"{% if selected.pk == draft.pk %} aria-current="true"{% endif %}>{{ draft.snapshot.customer }} · {{ draft.snapshot.year|unlocalize }}</a>
+    <li class="list-group-item"><a href="{{ list_url }}&amp;selected={{ draft.pk }}&amp;page={{ page.number }}#agreement-preview"{% if selected.pk == draft.pk %} aria-current="true"{% endif %}>{{ draft.snapshot.customer }} · {{ draft.snapshot.year|unlocalize }}</a>
       <span class="d-block">{{ draft.snapshot.start }} — {{ draft.snapshot.end }} · {{ draft.snapshot.total|floatformat:2 }} ₽</span>
       <small>Черновик № {{ draft.pk }} · {{ draft.created_at|date:"d.m.Y" }}</small>
     </li>
   {% empty %}
-    <li class="list-group-item">Черновиков пока нет.</li>
+    <li class="list-group-item">{% if has_filters %}По этим фильтрам договоры не найдены.{% else %}Черновиков пока нет.{% endif %}</li>
   {% endfor %}
   </ul>
   {% if page.has_other_pages %}
     <nav class="mt-2" aria-label="Страницы договоров">
-    {% if page.has_previous %}<a href="{{ base }}&amp;page={{ page.previous_page_number }}{% if query %}&amp;q={{ query|urlencode }}{% endif %}">Предыдущая</a>{% endif %}
+    {% if page.has_previous %}<a href="{{ list_url }}&amp;page={{ page.previous_page_number }}">Предыдущая</a>{% endif %}
     <span>{{ page.number }} из {{ page.paginator.num_pages }}</span>
-    {% if page.has_next %}<a href="{{ base }}&amp;page={{ page.next_page_number }}{% if query %}&amp;q={{ query|urlencode }}{% endif %}">Следующая</a>{% endif %}
+    {% if page.has_next %}<a href="{{ list_url }}&amp;page={{ page.next_page_number }}">Следующая</a>{% endif %}
     </nav>
   {% endif %}
 </div>
