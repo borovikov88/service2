@@ -2,11 +2,11 @@
 {% block title %}Договоры · Service2{% endblock %}
 {% block extra_head %}{{ block.super }}
 <link rel="stylesheet" href="{% static 'pool_service/customer_agreements/workspace.css' %}">
-<script src="{% static 'pool_service/customer_agreements/workspace.js' %}" defer></script>
 {% endblock %}
 {% block content %}
 <main class="container-fluid py-4 px-3 agreement-workspace">
   <header class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3"><h1 class="h2 m-0">Договоры</h1>
+    <a class="btn btn-primary" target="_blank" rel="noopener" href="{% url 'customer_agreement_create' %}?org_id={{ organization.pk }}" aria-label="Новый договор (откроется в новой вкладке)">Новый договор</a>
     {% if options|length > 1 %}
     <form method="get" action="{% url 'customer_agreements' %}"><label>Организация
     <select name="org_id">{% for access in options %}<option value="{{ access.organization_id }}" {% if access.organization_id == organization.pk %}selected{% endif %}>{{ access.organization.name }}</option>{% endfor %}</select></label>
@@ -16,65 +16,36 @@
   {% if can_edit_contract_profiles %}
   <p><a href="{% url 'customer_agreement_supplier_profile' %}?org_id={{ organization.pk }}">Реквизиты и НДС нашей организации</a></p>
   {% endif %}
-  {% if error %}<p role="alert" class="alert alert-warning">{{ error }}</p>{% endif %}
   <div class="agreement-layout">
     <div>
       <section class="agreement-panel" aria-label="Список договоров">
         <h2 class="h5">Реестр</h2>
-        <form action="{{ base }}" method="get" role="search" data-agreement-search>
+        <form action="{% url 'customer_agreements' %}" method="get" role="search">
           <input type="hidden" name="org_id" value="{{ organization.pk }}">
-          <label for="agreement-search">Поиск по заказчику или номеру черновика</label>
-          <input class="form-control mb-2" id="agreement-search" name="q" value="{{ query }}" type="search" maxlength="100">
-          <noscript><button class="btn btn-outline-secondary">Найти</button></noscript>
+          {{ filters.non_field_errors }}
+          <div class="agreement-filters">
+            {% for field in filters %}
+              <div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>
+            {% endfor %}
+          </div>
+          <div class="d-flex flex-wrap gap-2 mt-2 mb-3">
+            <button type="submit" class="btn btn-outline-primary">Применить фильтры</button>
+            {% if has_filters %}<a class="btn btn-outline-secondary" href="{{ base }}">Сбросить</a>{% endif %}
+          </div>
         </form>
         {% include 'pool_service/customer_agreements/list.html' %}
-      </section>
-      <section class="agreement-panel" aria-label="Новый план обслуживания">
-        <h2 class="h5">Новый план обслуживания</h2>
-        <form method="post" action="{{ base }}#agreement-preview" data-agreement-form>
-          {% csrf_token %}
-          {{ form.counterparty }}
-          <label for="counterparty-search">Контрагент</label>
-          <input class="form-control" id="counterparty-search" type="search" autocomplete="off" placeholder="Название или ИНН" value="{{ counterparty.name }}" data-url="{% url 'customer_agreement_counterparties' %}?org_id={{ organization.pk }}">
-          <div class="list-group" data-counterparty-matches aria-live="polite"></div>
-          <p data-counterparty-selected class="small">{% if counterparty %}Выбран: {{ counterparty.name }}{% else %}Введите минимум два символа и выберите контрагента.{% endif %}</p>
-          {{ form.counterparty.errors }}{{ form.non_field_errors }}
-          <p class="small">Подписанты, срок оплаты и НДС берутся из подтверждённых профилей.
-          Перечень работ и еженедельные выезды берутся из шаблона.
-          {% if counterparty and can_edit_contract_profiles %}<a href="{% url 'customer_agreement_customer_profile' counterparty.pk %}?org_id={{ organization.pk }}">Проверить реквизиты покупателя</a>{% endif %}</p>
-          {% for field in form.visible_fields %}
-            {% if field.name == "months" or field.name == "split_before" %}
-              <fieldset class="agreement-months-wrap" {% if field.name == "split_before" %}data-manual-boundaries{% endif %}>
-                <legend>{{ field.label }}</legend>
-                {% if field.name == "months" %}<button class="btn btn-sm btn-outline-secondary mb-2" type="button" data-all-months>Все 12 месяцев</button>{% endif %}
-                {{ field.errors }}{{ field }}
-              </fieldset>
-            {% else %}
-              <div class="agreement-field">{{ field.label_tag }}{{ field.errors }}{{ field }}</div>
-            {% endif %}
-          {% endfor %}
-          <button class="btn btn-primary" type="submit" name="action" value="preview">Предпросмотр</button>
-        </form>
       </section>
     </div>
     <aside id="agreement-preview" class="agreement-panel agreement-preview" aria-label="Предварительный просмотр">
       <h2 class="h5">Предварительный просмотр</h2>
-      {% if previews %}
-        <p>Документов: {{ previews|length }}. Пока ничего не сохранено.</p>
-        <form method="post" action="{{ base }}" class="d-flex flex-wrap gap-2 mb-3">
-          {% csrf_token %}<input type="hidden" name="preview_token" value="{{ preview_token }}">
-          <button name="action" value="save" class="btn btn-primary">Сохранить черновики</button>
-          <button name="action" value="print" formtarget="_blank" class="btn btn-outline-secondary">Печать</button>
-        </form>
-        {% for doc in previews %}{% include 'pool_service/customer_agreements/document.html' %}{% endfor %}
-      {% elif selected %}
+      {% if selected %}
         <div class="d-flex flex-wrap gap-2 mb-3">
           <a class="btn btn-outline-secondary" target="_blank" rel="noopener" href="{% url 'customer_agreement_print' selected.pk %}?org_id={{ organization.pk }}">Печать</a>
           <a class="btn btn-outline-secondary" href="{% url 'customer_agreement_word' selected.pk %}?org_id={{ organization.pk }}">Скачать Word</a>
         </div>
         {% include 'pool_service/customer_agreements/document.html' with doc=selected.snapshot %}
       {% else %}
-        <p>Выберите договор в реестре или сформируйте новый предпросмотр.</p>
+        <p>Выберите договор в реестре.</p>
       {% endif %}
     </aside>
   </div>
