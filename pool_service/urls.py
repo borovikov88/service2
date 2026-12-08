@@ -648,6 +648,7 @@ from . import customer_agreement_views
 
 urlpatterns += [
     path("contracts/", customer_agreement_views.registry, name="customer_agreements"),
+    path("contracts/new/", customer_agreement_views.create, name="customer_agreement_create"),
     path("contracts/counterparties/", customer_agreement_views.counterparties, name="customer_agreement_counterparties"),
     path("contracts/<int:draft_id>/print/", customer_agreement_views.print_saved, name="customer_agreement_print"),
     path("contracts/<int:draft_id>/word/", customer_agreement_views.download_word, name="customer_agreement_word"),

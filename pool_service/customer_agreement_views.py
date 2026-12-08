@@ -1,10 +1,13 @@
+from urllib.parse import urlencode
 from decimal import Decimal
 from io import BytesIO
 from uuid import uuid4
 
+from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core import signing
+from django.core.paginator import Paginator
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -139,13 +142,83 @@ def _save(request, access, token):
     return _drafts(access).filter(**lookup).order_by("part").first()
 
 
+class RegistryFilters(forms.Form):
+    q = forms.CharField(label="Заказчик или номер черновика", required=False, max_length=100,
+                        widget=forms.TextInput(attrs={"type": "search", "class": "form-control"}))
+    year = forms.IntegerField(label="Год обслуживания", required=False, min_value=2000, max_value=2099,
+                              widget=forms.NumberInput(attrs={"class": "form-control"}))
+    created_from = forms.DateField(label="Создан с", required=False, input_formats=["%Y-%m-%d"],
+                                   widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date", "class": "form-control"}))
+    created_to = forms.DateField(label="Создан по", required=False, input_formats=["%Y-%m-%d"],
+                                 widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date", "class": "form-control"}))
+
+    def clean(self):
+        data = super().clean()
+        start, end = data.get("created_from"), data.get("created_to")
+        if start and end and end < start:
+            self.add_error("created_to", "Конец периода не может быть раньше начала.")
+        return data
+
+
 @login_required
 @never_cache
 @require_http_methods(["GET", "POST"])
 def registry(request):
     access, options = _scope(request)
+    if request.method == "POST":
+        # Forms left open before the release can still preview, print and save.
+        return _create(request, access)
+
     org = access.organization
-    base = reverse("customer_agreements") + f"?org_id={org.pk}"
+    registry_url = reverse("customer_agreements")
+    base = registry_url + f"?org_id={org.pk}"
+    filters = RegistryFilters(request.GET)
+    drafts = _drafts(access)
+    filtered = {}
+    if filters.is_valid():
+        filtered = {k: v for k, v in filters.cleaned_data.items() if v}
+        if query := filtered.get("q"):
+            match = Q(counterparty__name__icontains=query) | Q(snapshot__customer__icontains=query)
+            if query.isascii() and query.isdigit() and len(query) <= 18:
+                match |= Q(pk=int(query))
+            drafts = drafts.filter(match)
+        if year := filtered.get("year"):
+            drafts = drafts.filter(snapshot__year=year)
+        if created_from := filtered.get("created_from"):
+            drafts = drafts.filter(created_at__date__gte=created_from)
+        if created_to := filtered.get("created_to"):
+            drafts = drafts.filter(created_at__date__lte=created_to)
+    else:
+        drafts = drafts.none()
+    selected = None
+    if request.GET.get("selected") is not None:
+        pk = request.GET["selected"]
+        if not pk.isascii() or not pk.isdigit() or len(pk) > 18:
+            return HttpResponseBadRequest("Некорректный номер черновика.")
+        if not filters.errors:
+            selected = get_object_or_404(drafts, pk=int(pk))
+    page = Paginator(drafts, 30).get_page(request.GET.get("page"))
+    return render(request, "pool_service/customer_agreements/registry.html", {
+        "organization": org, "options": options.values(), "base": base,
+        "list_url": registry_url + "?" + urlencode({"org_id": org.pk, **filtered}),
+        "filters": filters, "has_filters": bool(filtered) or bool(filters.errors),
+        "page": page, "selected": selected,
+        "can_edit_contract_profiles": access.role == "owner",
+    })
+
+
+@login_required
+@never_cache
+@require_http_methods(["GET", "POST"])
+def create(request):
+    access, _ = _scope(request)
+    return _create(request, access)
+
+
+def _create(request, access):
+    org = access.organization
+    base = reverse("customer_agreement_create") + f"?org_id={org.pk}"
+    registry_url = reverse("customer_agreements") + f"?org_id={org.pk}"
     form = MaintenanceDraftForm(initial={"year": timezone.localdate().year + 1, "grouping": "periods", "template": TEMPLATE})
     previews, token, counterparty, error, addresses = [], "", None, "", []
     status = 200
@@ -162,7 +235,7 @@ def registry(request):
                 if action == "print":
                     return render(request, "pool_service/customer_agreements/print.html", {"documents": payload["documents"]})
                 first = _save(request, access, payload)
-                return redirect(f"{base}&selected={first.pk}#agreement-preview")
+                return redirect(f"{registry_url}&selected={first.pk}#agreement-preview")
         elif action == "preview":
             form = MaintenanceDraftForm(request.POST)
             valid = form.is_valid()
@@ -189,25 +262,9 @@ def registry(request):
         else:
             return HttpResponseBadRequest("Неизвестное действие.")
 
-    drafts = _drafts(access)
-    query = request.GET.get("q", "").strip()[:100]
-    if query:
-        filters = Q(counterparty__name__icontains=query) | Q(snapshot__customer__icontains=query)
-        if query.isascii() and query.isdigit() and len(query) <= 18:
-            filters |= Q(pk=int(query))
-        drafts = drafts.filter(filters)
-    selected = None
-    if request.GET.get("selected") is not None:
-        pk = request.GET["selected"]
-        if not pk.isascii() or not pk.isdigit() or len(pk) > 18:
-            return HttpResponseBadRequest("Некорректный номер черновика.")
-        selected = get_object_or_404(_drafts(access), pk=int(pk))
-    from django.core.paginator import Paginator
-    page = Paginator(drafts, 30).get_page(request.GET.get("page"))
-    return render(request, "pool_service/customer_agreements/registry.html", {
-        "organization": org, "options": options.values(), "form": form, "base": base,
-        "page": page, "selected": selected, "previews": previews, "preview_token": token,
-        "counterparty": counterparty, "error": error, "query": query,
+    return render(request, "pool_service/customer_agreements/create.html", {
+        "organization": org, "form": form, "base": base, "registry_url": registry_url,
+        "previews": previews, "preview_token": token, "counterparty": counterparty, "error": error,
         "can_edit_contract_profiles": access.role == "owner",
     }, status=status)
 
