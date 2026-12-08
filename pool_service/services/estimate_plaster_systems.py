@@ -35,7 +35,10 @@ def metrics(inputs, tier):
     system = SYSTEMS[tier]
     dimensions = [inputs.get(k) for k in ('length', 'width', 'bowl_height')]
     area = None
-    if all(value not in (None, '') for value in dimensions):
+    if inputs.get('designer_takeoff'):
+        g = inputs['designer_takeoff']['geometry']
+        area = D(g['finish_area' if mode(inputs, 'plaster') == 'walls_floor' else 'side_area'])
+    elif all(value not in (None, '') for value in dimensions):
         length, width, height = map(D, dimensions)
         area = 2 * (length + width) * height
         if mode(inputs, 'plaster') == 'walls_floor':
@@ -184,7 +187,10 @@ def economy_metrics(inputs):
     for basis, (_, rate, bag, minimum, maximum, _) in ECONOMY.items():
         if basis == 'plaster_floor_bags' and mode(inputs, 'plaster') != 'walls_floor':
             continue
-        area = 2 * (length + width) * height if basis == 'plaster_wall_bags' else length * width
+        if inputs.get('designer_takeoff'):
+            area = D(inputs['designer_takeoff']['geometry']['side_area' if basis == 'plaster_wall_bags' else 'floor_area'])
+        else:
+            area = 2 * (length + width) * height if basis == 'plaster_wall_bags' else length * width
         net = area * mm * rate if minimum <= mm <= maximum else None
         stock = net * D('1.05') if net is not None else None
         result[basis] = {'area': area, 'thickness_mm': mm, 'net': net, 'stock': stock,

@@ -23,6 +23,9 @@ def ceil_quantity(value):
 
 
 def counts(inputs, geometry, variant=None):
+    if inputs.get('designer_takeoff'):
+        from .estimate_designer import role_counts
+        return role_counts(inputs['designer_takeoff'])
     flow = Decimal(geometry['required_flow'])
     if variant:
         pumps = [r for b in variant['blocks'] for r in b['rows'] if r['kind'] == 'pump' and
@@ -65,6 +68,8 @@ def ensure_rows(snapshot, only=None):
             legacy.update(excluded=True, reason='Состав закладных детализирован')
         q = counts(snapshot['inputs'], snapshot['geometry'], variant)
         for role, label in ROLES.items():
+            if snapshot['inputs'].get('designer_takeoff') and q[role] == '0':
+                continue
             if any(r.get('embedded_role') == role and (r.get('embedded_profile') == profile or r['existing']) for r in block['rows']):
                 continue
             ids = {r['id'] for b in variant['blocks'] for r in b['rows']}

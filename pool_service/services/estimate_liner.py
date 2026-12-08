@@ -22,10 +22,38 @@ def area(product):
     return fact[1] if re.search(patterns[fact[0]], name) else None
 
 
+def cut_requirement(takeoff, row):
+    cut = (takeoff or {}).get('liner')
+    if not cut or row.get('finish_type') != 'film':
+        return None
+    if row['id'].startswith('finish_material'):
+        layer = 'base'
+    elif row['id'].startswith('finish_grip'):
+        layer = 'grip'
+    else:
+        return None
+    return {'width': cut[layer]['width'], 'length': cut[layer]['roll_length'], 'layer': layer}
+
+
+def cut_issue(required, product):
+    if not required:
+        return ''
+    facts = product.get('liner') or {}
+    if (product.get('kind') != 'liner' or facts.get('conflict') or facts.get('wrong_purpose')
+            or any(not facts.get(k) or D(facts[k]) != D(required[k]) for k in ('width', 'length'))):
+        width, length = (format(D(required[k]).normalize(), 'f').replace('.', ',') for k in ('width', 'length'))
+        return f'Для этого раскроя нужен рулон {width} × {length} м. Выберите карточку с такими размерами или измените рулон в конструкторе.'
+    if required['layer'] == 'grip' and not re.search(r'противосколь|нескольз|антислип|anti[ -]?slip|non[ -]?slip|\bgrip\b', product['name'], re.I):
+        return 'Для накладок на проступи выберите плёнку с подтверждённой противоскользящей поверхностью.'
+    return ''
+
+
 def validate_selection(row, product):
     from .pool_estimates import EstimateInputError
     if product.get('kind')=='geotextile' and product.get('geotextile',{}).get('area') and row['unit'] not in ('м²','рулон','рул.'):
         raise EstimateInputError('Для геотекстиля с ценой за рулон выберите м² для пересчёта либо рулон.')
+    if issue := cut_issue(row.get('cut_roll'), product):
+        raise EstimateInputError(issue)
     is_liner = (product.get('kind')=='liner' or product.get('sku') in ROLLS or bool(re.search(r'^(?:(?:армированная|пвх)\s+)*(?:лайнер|пл[её]нка)\b', product['name'], re.I)))
     film_target = row['id'].startswith('finish_material') and row.get('finish_type') == 'film'
     if not is_liner and not film_target: return
@@ -107,7 +135,8 @@ def fill(snapshot, catalog, only_variant=None):
                 origin = row.get('catalog')
                 if origin: continue  # Frozen existing selections (including older snapshots) stay intact.
                 if row['price'] is not None or row['model']: continue
-                choices = [p for p in catalog['products'].values() if p['available'] and area(p) and ROLLS.get(p['sku'],('',))[0] == tier]
+                choices = [p for p in catalog['products'].values() if p['available'] and area(p)
+                           and ROLLS.get(p['sku'],('',))[0] == tier and not cut_issue(row.get('cut_roll'), p)]
                 if not choices: continue
                 # Stable narrow roll first; this is not a cutting or waste optimizer.
                 product = min(choices, key=lambda p:(D(area(p)), int(p['id'])))

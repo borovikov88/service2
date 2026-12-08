@@ -53,6 +53,7 @@ def fresh_defaults(raw):
 
 
 def band_area(inputs):
+    if inputs.get('designer_takeoff'): return D(0)
     if mode(inputs,'top_finish') != 'film_band' or inputs.get('finish') != 'film': return D(0)
     vals = [inputs.get(k) for k in ('length','width','wall_thickness','bowl_height','tech_top_band_width')]
     if any(v in (None,'') for v in vals): return None
@@ -110,6 +111,16 @@ def quantities(inputs):
         return D(raw) if raw not in (None, '') else None
     values = {basis: None for basis in BASES}
     def put(name, val): values['tech_' + name] = format(val, 'f') if val is not None else None
+    if inputs.get('designer_takeoff'):
+        g = inputs['designer_takeoff']['geometry']
+        plaster = mode(inputs, 'plaster')
+        if plaster in ('walls_floor', 'walls'):
+            area = D(g['finish_area' if plaster == 'walls_floor' else 'side_area'])
+            put('plaster_area', area)
+            thickness = value('tech_plaster_thickness')
+            if thickness is not None:
+                put('plaster_volume', area * thickness)
+        return values
     L, W, H, t, b = (value(k) for k in ('length', 'width', 'bowl_height', 'wall_thickness', 'slab_thickness'))
     if any(x is None for x in (L, W, H, t, b)):
         return values

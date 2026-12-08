@@ -8,8 +8,14 @@ OFF='Уголок ПВХ применяется для плёнки'
 def sync(snapshot,create=False):
     from .pool_estimates import make_row, EstimateInputError
     if snapshot.get('liner_corner_version')!=1:return
-    perimeter=2*(Decimal(snapshot['inputs']['length'])+Decimal(snapshot['inputs']['width']))
+    inputs=snapshot['inputs']
+    perimeter=(Decimal(inputs['designer_takeoff']['geometry']['perimeter']) if inputs.get('designer_takeoff')
+               else 2*(Decimal(inputs['length'])+Decimal(inputs['width'])))
     qty=(perimeter/2).quantize(Decimal(1),rounding=ROUND_UP)
+    cut=(inputs.get('designer_takeoff') or {}).get('liner')
+    if cut:
+        perimeter=Decimal(cut['angle']['total'])
+        qty=Decimal(cut['angle']['sticks'])
     for v in snapshot['variants'].values():
         block=next(b for b in v['blocks'] if b['id']=='finish')
         row=next((r for b in v['blocks'] for r in b['rows'] if r['id']==ID),None)
@@ -24,7 +30,8 @@ def sync(snapshot,create=False):
         enabled=snapshot['inputs']['finish']=='film'
         if not enabled and not row['excluded']:row.update(excluded=True,reason=OFF)
         elif enabled and row['excluded'] and row['reason']==OFF:row.update(excluded=False,reason='')
-        row['construction_quantity_note']=f"Периметр {perimeter} м; {qty} отрезков по 2 м = {qty*2} м. Цена за один отрезок 2 м; проверьте единицу цены в карточке магазина. Без дополнительного запаса."
+        source='Наружные рёбра по раскрою' if cut else 'Периметр'
+        row['construction_quantity_note']=f"{source} {perimeter} м; {qty} отрезков по 2 м = {qty*2} м. Цена за один отрезок 2 м; проверьте единицу цены в карточке магазина. Без дополнительного запаса."
 
 
 def initialize(snapshot):

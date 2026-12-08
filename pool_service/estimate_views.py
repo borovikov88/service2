@@ -4,7 +4,7 @@ from uuid import UUID
 
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
-from django.http import JsonResponse
+from django.http import HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, render, redirect
 from django.urls import reverse
 from django.utils import timezone
@@ -12,6 +12,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods
 
+from pool_service.services import estimate_designer
 from pool_service.services.estimate_embedded import change_profile
 from pool_service.services.estimate_work_rates import apply_defaults, can_update_work_rates, confirm_price
 from pool_service.estimate_models import PoolEstimate, PoolEstimateVersion
@@ -32,7 +33,8 @@ def _organizations(user):
 
 @login_required
 @never_cache
-@require_http_methods(["GET"])
+@csrf_protect
+@require_http_methods(["GET", "POST"])
 def estimate_page(request):
     organizations = _organizations(request.user)
     if not organizations:
@@ -52,9 +54,20 @@ def estimate_page(request):
         organization = organizations[str(estimate.organization_id)]
     else:
         organization = organizations.get(str(request.session.get("estimate_organization", ""))) or next(iter(organizations.values()))
+    takeoff = None
+    if request.method == "POST":
+        if len(request.GET.getlist("organization")) != 1 or request.GET.get("id"):
+            return HttpResponseBadRequest("Выберите организацию для нового расчёта.")
+        try:
+            raw = request.POST.get("takeoff", "")
+            if len(raw.encode("utf-8")) > 65536:
+                raise ValueError
+            takeoff = estimate_designer.normalize(json.loads(raw))
+        except (ValueError, TypeError, RecursionError):
+            return HttpResponseBadRequest("Проверьте ведомость конструктора.")
     request.session["estimate_organization"] = str(organization.pk)
     return render(request, "pool_service/estimates/calculator.html", {
-        "active_tab": "estimates", "estimate_organization": organization,
+        "active_tab": "estimates", "estimate_organization": organization, "designer_import": takeoff,
         "can_update_work_rates": can_update_work_rates(request.user, organization),
         "estimate_document_defaults": documents.defaults(organization),
         "estimate_document_can_manage": documents.can_manage_defaults(request.user,organization),

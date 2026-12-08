@@ -8,7 +8,7 @@ STATES = {'unknown', 'included', 'absent'}
 
 
 def sync(snapshot, create=False):
-    if not snapshot.get('level_system'):
+    if not snapshot.get('level_system') or snapshot['inputs'].get('designer_takeoff'):
         return
     from .pool_estimates import make_row, EstimateInputError
     for variant in snapshot['variants'].values():
@@ -47,6 +47,8 @@ def sync(snapshot, create=False):
         sync_shared(snapshot)
 
 def warnings(variant, inputs=None):
+    if inputs and inputs.get('designer_takeoff'):
+        return []
     if variant.get('level_shared_inlet') == 1:
         return variant.get('level_shared_warnings', [])
     state = variant.get('level_control_status')
@@ -202,6 +204,8 @@ def fill(snapshot, catalog, only=None):
     a preliminary BOM, not approval of supply pressure/installation on the site.
     """
     from .estimate_catalog import apply_product, select_price_tier
+    if snapshot['inputs'].get('designer_takeoff'):
+        return 0
     sync(snapshot)
     if snapshot.get('level_shared_inlet') == 1:
         from .estimate_level_shared import fill as fill_shared

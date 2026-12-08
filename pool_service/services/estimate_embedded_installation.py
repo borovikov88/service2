@@ -20,9 +20,12 @@ def apply(snapshot):
         for b in v['blocks']:
             if b['excluded']:continue
             for r in b['rows']:
-                if r['kind'] not in POINT_KINDS or r['excluded'] or r['existing']:continue
+                tracked = r['kind']
+                if snapshot['inputs'].get('designer_takeoff') and r['id'] in ('designer_floorReturn', 'designer_suction'):
+                    tracked = 'inlet'
+                if tracked not in POINT_KINDS or r['excluded'] or r['existing']:continue
                 if r['quantity'] is None or r['unit']!='шт.': unknown=True;continue
-                totals[r['kind']]+=Decimal(r['quantity'])
+                totals[tracked]+=Decimal(r['quantity'])
         # Lamp and its niche form one installation point; boxes are separate.
         qty=sum(totals.values())-min(totals['pool_light'],totals['light_niche'])
         for b in v['blocks']:

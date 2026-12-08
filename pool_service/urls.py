@@ -92,6 +92,7 @@ from .views import (
 )
 from . import views
 from . import crm_live_views, crm_pilot_views, crm_lead_views, crm_object_need_views, crm_activity_views, crm_bulk_views
+from .designer_views import designer_page, design_projects, design_project
 from .estimate_views import estimate_page, estimate_api, estimate_print, estimate_document
 from .client_crm_views import client_detail, client_merge_index, client_merge_search, client_onec_import
 from .contact_management_views import client_avito_phone_confirm, client_phone_manage, client_bulk_merge
@@ -293,6 +294,9 @@ urlpatterns = [
     path("avito/<int:connection_id>/services-feed/improvements/", service_improvement_proposals, name="avito_service_improvement_proposals"),
     path("avito/<int:connection_id>/services-feed/publish/", services_feed_publish, name="avito_services_feed_publish"),
     path("estimates/", estimate_page, name="pool_estimate_page"),
+    path("estimates/designer/", designer_page, name="pool_designer"),
+    path("estimates/designer/projects/", design_projects, name="pool_designer_projects"),
+    path("estimates/designer/projects/<uuid:identifier>/", design_project, name="pool_designer_project"),
     path("estimates/api/", estimate_api, name="pool_estimate_api"),
     path("estimates/<uuid:estimate_id>/versions/<int:number>/print/", estimate_print, name="pool_estimate_print"),
     path("estimates/<uuid:estimate_id>/versions/<int:number>/documents/", estimate_document, name="pool_estimate_document"),

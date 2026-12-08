@@ -1,0 +1,107 @@
+{% load static %}<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#153d42">
+<title>Конструктор бассейна · Аквалайн</title><link rel="stylesheet" href="{% static 'pool_service/designer/style.css' %}?v=aa734bd97926"></head>
+<body data-draft-scope="{{ request.user.pk }}.{{ organization.pk }}" data-projects-url="{% url 'pool_designer_projects' %}?organization={{ organization.pk }}">
+<form id="estimate-transfer" method="post" target="_blank" rel="noopener" action="{% url 'pool_estimate_page' %}?organization={{ organization.pk }}" hidden>{% csrf_token %}<input name="takeoff" type="hidden"></form>
+<header class="mast">
+  <div class="brand"><svg viewBox="0 0 42 38" aria-hidden="true"><path d="M3 8h7l5 8h22M3 16h6l6 8h22M3 24h6l6 8h22" fill="none" stroke="currentColor" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Аквалайн</span></div>
+  <a class="service-back" href="{% url 'pool_estimate_page' %}?organization={{ organization.pk }}">К сметам</a><span class="product">Конструктор бассейна</span>
+  <div class="file-actions"><a id="open-example" href="?organization={{ organization.pk }}&amp;example=zones&amp;edition=6" target="_blank" rel="noopener">Открыть пример</a><span class="json-actions"><button type="button" id="open">Открыть JSON</button><button type="button" id="save">Сохранить JSON</button></span><button type="button" id="new-project">Новый проект</button><button type="button" id="service-open">Открыть проект</button><button type="button" id="service-save">Сохранить проект</button><input id="file" type="file" accept=".json,application/json" hidden></div>
+</header>
+<main>
+  <div class="project-line"><div><label class="proj-label" for="project-name">Проект</label><input id="project-name" maxlength="100" value="Бетонный бассейн" aria-label="Название проекта"><span id="project-client"></span></div><span id="save-state" role="status">Проект в этом браузере</span></div>
+  <div class="layout">
+    <aside class="inspector"><div class="pane-title"><h2>Параметры</h2><span>м / мм</span></div><div id="settings"></div></aside>
+    <div class="desk">
+      <section class="drawing-card" aria-label="Чертежи чаши">
+        <div class="view-actions"><div class="tabs" role="group" aria-label="Вид модели">
+          <button type="button" data-view="plan" aria-pressed="true">План</button><button type="button" data-view="x" aria-pressed="false">Разрез А–А</button><button type="button" data-view="y" aria-pressed="false">Разрез Б–Б</button><button type="button" data-view="orbit" aria-pressed="false">3D</button><button type="button" data-view="liner" aria-pressed="false">Раскрой плёнки</button>
+        </div><div class="history-actions" role="group" aria-label="История правок">
+          <button type="button" class="light" id="undo-plan" aria-label="Отменить правку" title="Отменить правку (Ctrl/⌘ Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4-6 6 6 6M4 10h10a6 6 0 0 1 6 6v3"/></svg></button>
+          <button type="button" class="light" id="redo-plan" aria-label="Вернуть правку" title="Вернуть правку (Ctrl/⌘ Shift Z)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 6 6-6 6m5-6H10a6 6 0 0 0-6 6v3"/></svg></button>
+        </div><button type="button" class="light print-action" id="print">Печать / PDF</button></div>
+        <div id="plan-tools" class="plan-tools" aria-label="Инструменты плана">
+          <button type="button" data-tool="select" aria-pressed="true">Выбор</button><button type="button" data-tool="add">+ Точка</button><button type="button" data-tool="delete">− Точка</button><button type="button" id="start-zone">Зона дна</button><button type="button" id="fit-tool">Закладные</button>
+          <label class="check"><input type="checkbox" id="snap" checked> Привязки</label>
+        </div>
+        <div class="edit-strip" id="edit-strip" hidden><span id="edit-hint"></span><button type="button" class="light" id="finish-zone" hidden>Замкнуть зону</button><button type="button" class="light" id="end-edit">Завершить</button></div>
+        <div id="paper" class="paper">
+          <div class="paper-head"><strong id="view-name">Вид сверху</strong><span id="view-units">Размеры в мм</span></div>
+          <svg id="drawing" class="drawing" role="img" aria-label="Размерный план бассейна"></svg>
+          <canvas id="orbit" tabindex="0" aria-label="Вращаемая 3D-модель бассейна" hidden></canvas>
+          <div id="drawing-note" class="drawing-note" hidden></div>
+          <form id="edge-pop" class="edge-pop" hidden></form>
+        </div>
+        <div id="liner-panel" class="liner-panel" hidden></div>
+        <div id="fitting-legend" class="fitting-legend"></div>
+        <div class="drawing-tools" id="section-tools">
+          <label for="cut"><span id="cut-title">А–А по ширине</span><output id="cut-value" for="cut"></output></label><input id="cut" type="range" min="0.1" max="99.9" step="0.1" value="50">
+          <button type="button" id="switch-cut" class="light">Линия Б–Б</button><button type="button" id="center-pit" class="light" hidden>Через помещение</button><button type="button" id="center-sump" class="light" hidden>Через приямок</button>
+        </div>
+        <div class="drawing-tools" id="orbit-tools" hidden><label class="check"><input id="water" type="checkbox"> Показать воду</label><label class="check" id="roof-control" hidden><input id="roof-layer" type="checkbox"> Перекрытие помещения</label><label class="check" id="hatch-control" hidden><input id="hatch-open" type="checkbox"> Открыть люк</label><button type="button" id="home-view" class="light">Исходный ракурс</button><button type="button" class="light" id="top-view">Сверху как на плане</button><button type="button" class="light" id="bottom-view">Снизу</button><small>Поворот мышью или стрелками, масштаб колесом</small></div>
+      </section>
+      <div id="alert" role="alert" hidden></div><div id="notes" role="status" hidden></div>
+      <section class="takeoff"><div class="quant-head"><h2>Ведомость объёмов</h2><div class="equipment-actions"><button type="button" class="light" id="csv">Скачать CSV</button><button type="button" class="light" id="to-service">Ведомость JSON</button><button type="button" class="primary" id="create-estimate">В калькулятор</button></div></div>
+        <div class="metrics" aria-live="polite">
+          <div><span>Вода в чаше</span><strong><b id="q-water">—</b> <small>м³</small></strong></div>
+          <div><span>Бетон всего</span><strong><b id="q-total">—</b> <small>м³</small></strong></div>
+          <div><span>Отделка чаши</span><strong><b id="q-finish">—</b> <small>м²</small></strong></div>
+          <div><span>Жёлоб по оси</span><strong><b id="q-length">—</b> <small>м</small></strong></div>
+        </div>
+        <p id="export-tip" class="method" role="status" hidden></p>
+        <details id="breakdown"><summary>Расшифровка расчёта</summary><div id="quant-table"></div><p class="method">Толщина плиты измеряется вертикально. Стены чаши стоят на плите. Монолитные ступени заполнены до дна. Жёлоб использует наружную грань стены чаши. Объёмы рассчитаны по геометрии, до припусков на заказ.</p></details>
+      </section>
+    </div>
+  </div>
+</main>
+<dialog id="gutter-dialog" class="design-dialog" aria-labelledby="gutter-title"><form id="gutter-form" novalidate>
+  <header><div><span class="dialog-kicker">Поперечное сечение</span><h2 id="gutter-title">Профиль переливного жёлоба</h2></div><button type="button" class="dialog-x" aria-label="Закрыть" data-close>×</button></header>
+  <div class="profile-layout"><div class="profile-sheet"><svg id="large-profile" role="img" aria-label="Размерное сечение жёлоба и опорного выступа"></svg><p>Размеры в мм. Нажмите размер на разрезе, чтобы изменить его.</p></div><div id="profile-fields" class="dialog-fields"></div></div>
+  <p class="form-error" id="profile-error" role="alert" hidden></p><footer><button type="button" class="light" data-close>Отмена</button><button class="primary" type="submit">Применить профиль</button></footer>
+</form></dialog>
+<dialog id="zone-dialog" class="design-dialog compact" aria-labelledby="zone-title"><form id="zone-form" novalidate>
+  <header><h2 id="zone-title">Зона дна</h2><button type="button" data-close class="dialog-x" aria-label="Закрыть">×</button></header>
+  <div class="dialog-fields" id="zone-fields"></div><p class="form-error" id="zone-error" role="alert" hidden></p>
+  <footer><button type="button" class="light" data-close>Отмена</button><button type="submit" class="primary">Применить зону</button></footer>
+</form></dialog>
+<div id="printout"></div>
+<dialog id="library-dialog" class="design-dialog compact" aria-labelledby="library-title">
+  <header><h2 id="library-title">Проекты · {{ organization.name }}</h2><button type="button" class="dialog-x" data-close aria-label="Закрыть">×</button></header>
+  <div id="library-list" class="library-list" aria-live="polite"></div>
+  <footer><button type="button" class="light" id="library-new">Новый проект</button></footer>
+</dialog>
+<dialog id="new-project-dialog" class="design-dialog compact" aria-labelledby="new-title"><form id="new-project-form">
+  <header><h2 id="new-title">Новый проект</h2><button type="button" class="dialog-x" data-close aria-label="Закрыть">×</button></header>
+  <div class="dialog-fields"><label class="field">Название проекта<input required maxlength="100" id="new-name" class="project-input" autocomplete="off"></label><label class="field">Клиент<select id="new-client"></select></label><label id="new-client-entry" class="field" hidden>Имя или организация<input id="new-client-name" class="project-input" maxlength="255" autocomplete="off"></label></div>
+  <footer><button type="button" class="light" data-close>Отмена</button><button type="submit" class="primary" id="create-project">Создать проект</button></footer>
+</form></dialog>
+<dialog id="save-dialog" class="design-dialog compact" aria-labelledby="save-title"><form id="project-form">
+  <header><h2 id="save-title">Сохранить проект в сервисе</h2><button type="button" class="dialog-x" data-close aria-label="Закрыть">×</button></header>
+  <div class="dialog-fields"><label class="field">Название проекта<input id="library-name" class="project-input" required maxlength="100" autocomplete="off"></label>
+  <label class="field">Клиент<select id="library-client"></select></label><label id="library-client-entry" class="field" hidden>Имя или организация<input id="library-client-name" class="project-input" maxlength="255" autocomplete="off"></label><p id="library-error" class="form-error" role="alert" hidden></p></div>
+  <footer><button type="button" class="light" id="save-copy" hidden>Сохранить копию</button><button type="button" class="light" data-close>Отмена</button><button type="submit" class="primary" id="confirm-save">Сохранить</button></footer>
+</form></dialog>
+<dialog id="switch-dialog" class="design-dialog compact" aria-labelledby="switch-title">
+  <header><h2 id="switch-title">Сохранить изменения?</h2></header>
+  <div class="dialog-fields"><p id="switch-message"></p></div>
+  <footer><button type="button" class="light" id="stay-project" autofocus>Остаться</button><button type="button" class="light" id="discard-project">Не сохранять</button><button type="button" class="primary" id="save-first">Сохранить и продолжить</button></footer>
+</dialog>
+<script defer src="{% static 'pool_service/designer/example.js' %}?v=ca6d4ce840f7"></script>
+<script defer src="{% static 'pool_service/designer/vendor/clipper-lib.js' %}?v=a650c6946682"></script>
+<script defer src="{% static 'pool_service/designer/vendor/earcut.js' %}?v=1444195270d4"></script>
+<script defer src="{% static 'pool_service/designer/state.js' %}?v=231f899fb257"></script>
+<script defer src="{% static 'pool_service/designer/contour.js' %}?v=8edbe5f4d591"></script>
+<script defer src="{% static 'pool_service/designer/anchors.js' %}?v=7a2be909e720"></script>
+<script defer src="{% static 'pool_service/designer/fittings.js' %}?v=a0717a592e0f"></script>
+<script defer src="{% static 'pool_service/designer/geometry.js' %}?v=c44905e85296"></script>
+<script defer src="{% static 'pool_service/designer/mesh.js' %}?v=2d7bd13acfb6"></script>
+<script defer src="{% static 'pool_service/designer/draw.js' %}?v=3fb6424a0bb3"></script>
+<script defer src="{% static 'pool_service/designer/orbit.js' %}?v=cfbe62165d7a"></script>
+<script defer src="{% static 'pool_service/designer/editor.js' %}?v=d57e461bd833"></script>
+<script defer src="{% static 'pool_service/designer/equipment-ui.js' %}?v=a5cb9e0cbfb1"></script>
+<script defer src="{% static 'pool_service/designer/liner.js' %}?v=d7257dc127dc"></script>
+<script defer src="{% static 'pool_service/designer/liner-ui.js' %}?v=c8264b25d5a5"></script>
+<script defer src="{% static 'pool_service/designer/takeoff.js' %}?v=989a9d0f6f56"></script>
+<script defer src="{% static 'pool_service/designer/projects.js' %}?v=a30a53742380"></script>
+<script defer src="{% static 'pool_service/designer/app.js' %}?v=8c6aac8b9db7"></script>
+</body></html>

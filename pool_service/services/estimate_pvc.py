@@ -32,7 +32,9 @@ def initialize(snapshot):
 def apply(snapshot):
     if snapshot.get('pvc_area_version') != 1:
         return
-    area = Decimal(snapshot['inputs']['length']) * Decimal(snapshot['inputs']['width'])
+    from .pool_estimates import geometry
+    area = Decimal(geometry(snapshot['inputs'])['surface']) if snapshot['inputs'].get('designer_takeoff') else (
+        Decimal(snapshot['inputs']['length']) * Decimal(snapshot['inputs']['width']))
     for variant in snapshot['variants'].values():
         for block in variant['blocks']:
             for row in block['rows']:

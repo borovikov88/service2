@@ -98,7 +98,9 @@ def metrics(inputs, geometry):
     out['package_count']=D(1)
     out['internal_area']=L*W+2*(L+W)*H if H is not None else None
     out.update(rebar_mass=None,rebar_base_mass=None,rebar_diameter=diameter)
-    if all(v is not None for v in (L,W,H,t,diameter,step,layers,reserve)):
+    if inputs.get('designer_takeoff'):
+        out['internal_area'] = metric('finish_area')
+    elif all(v is not None for v in (L,W,H,t,diameter,step,layers,reserve)):
         length=mesh(L+2*t,W+2*t,step,layers)+2*(mesh(L+t,H,step,layers)+mesh(W+t,H,step,layers))
         projection=val('tech_preparation_projection')
         prep=mode(inputs,'preparation')

@@ -224,3 +224,11 @@ test('compact catalogue preserves material units and code without allowing an un
  assert.match(html,/pe-catalog-no-image/);
  assert.doesNotMatch(html,/<a |javascript:|undefined|> В</);
 });
+
+test('automatic edits retain the measured sheets and all external corner profiles', () => {
+  const snapshot = {inputs:{designer_takeoff:{liner:{
+    base:{area:'49.4208'}, grip:{area:'2.8908'}, angle:{sticks:13}
+  }}}, geometry:{perimeter:18}};
+  assert.deepEqual(['liner_cut_area','liner_grip_area','liner_corner'].map(
+    basis => automaticQuantity(snapshot,'economy',{basis})), ['49.4208','2.8908','13']);
+});
