@@ -7,7 +7,7 @@ from decimal import Decimal
 from pool_service import onec_diagnostic as diagnostic
 from .onec_trade_items import stock_item_key
 from .onec_trade_tax import number
-from .onec_write_connection import WriteError, TransportFailure, fingerprint, guid, reference_filter, text_filter
+from .onec_write_connection import WriteError, TransportFailure, compound_reference_filter, fingerprint, guid, reference_filter, text_filter
 
 EMPTY = "00000000-0000-0000-0000-000000000000"
 PROFILES = {
@@ -191,12 +191,12 @@ def complete_invoice_order(writer, entity, body, intent):
         existing = _page(writer, entity, ["Ref_Key", "Date"], " and ".join([
             reference_filter("Организация_Key", body["Организация_Key"]),
             reference_filter("Контрагент_Key", body["Контрагент_Key"]),
-            text_filter("Заказ", key), "DeletionMark eq false"]), limit=1)
+            compound_reference_filter("Заказ", key, order), "DeletionMark eq false"]), limit=1)
         if existing:
             raise WriteError("По подходящему заказу уже есть накладная. Для частичной поставки проверьте остаток и укажите заказ явно.")
         child = entity + "_Запасы"
         writer.schema(child, ["Ref_Key", "Заказ"])
-        raw, _ = writer._call("GET", child, query={"$select": "Ref_Key", "$filter": text_filter("Заказ", key), "$top": "1"})
+        raw, _ = writer._call("GET", child, query={"$select": "Ref_Key", "$filter": compound_reference_filter("Заказ", key, order), "$top": "1"})
         try:
             prior_rows, more = diagnostic._payload_page(raw)
         except diagnostic.OneCDiagnosticError:

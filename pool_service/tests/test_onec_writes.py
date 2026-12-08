@@ -124,9 +124,22 @@ class FreshEndpoint:
                 return Response(json.dumps({"value": rows[:6]}).encode())
             assert qs["$top"] in (["1"], ["2"], ["21"])
             rows = self.objects[path]
-            for field, value in re.findall(r"(\w+) eq (?:guid|datetime)?'((?:''|[^'])*)'", qs["$filter"][0]):
+            where = qs["$filter"][0]
+            empty_or_since = r"\((\w+) eq datetime'([^']+)' or \1 ge datetime'([^']+)'\)"
+            for field, empty, since in re.findall(empty_or_since, where):
+                rows = [r for r in rows if isinstance(r.get(field), str) and (r[field] == empty or r[field] >= since)]
+            where = re.sub(empty_or_since, "", where)
+            for field, until in re.findall(r"(\w+) le datetime'([^']+)'", where):
+                rows = [r for r in rows if isinstance(r.get(field), str) and r[field] <= until]
+            for field, value, target in re.findall(r"(\w+) eq cast\(guid'([^']+)', '([^']+)'\)", where):
+                rows = [r for r in rows if r.get(field) == value and r.get(field + "_Type") == "StandardODATA." + target]
+            for field, value in re.findall(r"(\w+) eq (?:guid|datetime)?'((?:''|[^'])*)'", where):
+                if field + "_Type" in SCHEMA[path]:
+                    # In 1C a compound reference is not equal to its JSON UUID string.
+                    rows = []
+                    continue
                 rows = [r for r in rows if str(r.get(field, "")).casefold() == value.replace("''", "'").casefold()]
-            for field, literal in re.findall(r"(\w+) eq (true|false|[0-9]+(?:\.[0-9]+)?)(?: |$)", qs["$filter"][0]):
+            for field, literal in re.findall(r"(\w+) eq (true|false|[0-9]+(?:\.[0-9]+)?)(?: |$)", where):
                 value = {"true": True, "false": False}.get(literal, literal)
                 rows = [r for r in rows if (r.get(field) is value if type(value) is bool else Decimal(str(r.get(field, -1))) == Decimal(value))]
             return Response(json.dumps({"value": rows[:int(qs["$top"][0])]}).encode())

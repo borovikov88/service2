@@ -109,6 +109,20 @@ class InvoiceOrderMcpTests(TestCase):
         self.assertFalse(self.fresh.posts)
         self.assertFalse(OneCWriteFence.objects.exists())
 
+    def test_existing_invoice_header_and_rows_are_found_by_typed_order_reference(self):
+        self.confirm()
+        prior = self.fresh.seed(RECEIPT, Date="2026-11-30T12:00:00", Организация_Key=self.fresh.organ,
+            Контрагент_Key=self.fresh.supplier, Заказ=self.source, Заказ_Type="StandardODATA." + ORDER)
+        result = self.call("create_1c_document", self.args)
+        self.assertTrue(result.get("isError"), result)
+        self.assertIn("уже есть накладная", str(result))
+        self.fresh.objects[RECEIPT].clear()
+        self.fresh.seed(RECEIPT + "_Запасы", Ref_Key=prior, Заказ=self.source, Заказ_Type="StandardODATA." + ORDER)
+        result = self.call("create_1c_document", self.args)
+        self.assertTrue(result.get("isError"), result)
+        self.assertIn("строки других накладных", str(result))
+        self.assertFalse(self.fresh.posts)
+
     def test_order_changed_after_snapshot_blocks_first_post(self):
         self.confirm()
         original = writes._document_snapshot

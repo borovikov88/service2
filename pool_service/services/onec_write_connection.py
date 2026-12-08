@@ -61,6 +61,13 @@ def reference_filter(field, value):
     return field + " eq guid'" + guid(value) + "'"
 
 
+def compound_reference_filter(field, value, target):
+    """1C compound references compare against a typed GUID, not a string."""
+    if not IDENT.fullmatch(field) or not IDENT.fullmatch(target) or not target.startswith(("Catalog_", "Document_")):
+        raise WriteError("Недопустимый вид составной ссылки для поиска.")
+    return field + " eq cast(guid'" + guid(value) + "', '" + target + "')"
+
+
 def _created_location_key(base_url, entity, location):
     if not location:
         return None
