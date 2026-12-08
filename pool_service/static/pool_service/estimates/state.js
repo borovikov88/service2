@@ -50,6 +50,31 @@ export function addRow(snapshot,variantKey,blockId,row,all=false){
  return result;
 }
 
+export function rowCopyTargets(snapshot, variantKey, blockId, rowId) {
+ return Object.entries(snapshot.variants).filter(([key]) => key !== variantKey).map(([key, variant]) => {
+  const block = variant.blocks.find(b => b.id === blockId);
+  const reason = variant.blocks.some(b => b.rows.some(r => r.id === rowId)) ? 'Позиция уже есть'
+   : !block ? 'Нет подходящего блока' : block.rows.length >= 100 ? 'В блоке уже 100 строк' : '';
+  return {key, reason};
+ });
+}
+
+export function copyRowToVariants(snapshot, variantKey, blockId, rowId, variantKeys) {
+ const block = snapshot.variants[variantKey]?.blocks.find(b => b.id === blockId);
+ const row = block?.rows.find(r => r.id === rowId);
+ if (!row || block.excluded || row.excluded) throw Error('Выберите активную позицию.');
+ const keys = [...new Set(variantKeys)];
+ if (!keys.length) throw Error('Выберите хотя бы одно КП.');
+ const targets = rowCopyTargets(snapshot, variantKey, blockId, rowId);
+ for (const key of keys) {
+  const target = targets.find(t => t.key === key);
+  if (!target || target.reason) throw Error(target?.reason || 'Выберите другое КП этого расчёта.');
+ }
+ let result = snapshot;
+ for (const key of keys) result = addRow(result, key, blockId, row);
+ return result;
+}
+
 export function isWork(row) {
   return row.kind === 'work' || ['bowl_work', 'embedded_work', 'equipment_work'].includes(row.id) || row.id.startsWith('finish_work');
 }
