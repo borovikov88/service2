@@ -659,6 +659,11 @@ def refresh_prices(snapshot, catalog, variant_key):
             if not product:
                 origin["missing"] = True
                 continue
+            from .estimate_liner import cut_issue
+            if issue := cut_issue(row.get('cut_roll'), product):
+                row['catalog_review_note'] = 'Прежняя цена сохранена. ' + issue
+                skipped += 1
+                continue
             from .estimate_filter_valve import review_price
             review_price(row, product)
             if row['kind']=='geotextile':

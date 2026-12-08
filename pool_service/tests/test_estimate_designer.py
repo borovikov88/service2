@@ -130,6 +130,10 @@ class DesignerModelTests(SimpleTestCase):
         product['liner'].update(width='1.65', length='25', area='41.25')
         with self.assertRaisesMessage(pool_estimates.EstimateInputError, 'противоскользящей'):
             estimate_catalog.apply_product(grip, product, catalog)
+        refreshed, updated, skipped = estimate_catalog.refresh_prices(selected, catalog, 'economy')
+        self.assertEqual((updated, skipped), (0, 1))
+        self.assertIn('Прежняя цена сохранена', film(refreshed)['catalog_review_note'])
+        self.assertEqual(film(refreshed)['catalog'], film(selected)['catalog'])
         base = film(selected)
         base.update(quantity='50', price='123', unit_price_manual=True)
         grip['quantity'] = '3'
