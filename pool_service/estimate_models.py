@@ -62,3 +62,16 @@ class PoolEstimateDocumentSettings(models.Model):
     values = models.JSONField(default=dict)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class PoolDesignProject(models.Model):
+    organization = models.ForeignKey("pool_service.Organization", on_delete=models.PROTECT)
+    identifier = models.UUIDField()
+    title = models.CharField(max_length=100)
+    client = models.CharField(max_length=255, blank=True)
+    revision = models.PositiveBigIntegerField(default=1)
+    document = models.JSONField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["organization", "identifier"], name="pool_design_org_project_uniq")]

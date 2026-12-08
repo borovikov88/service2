@@ -3,6 +3,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_UP
 from datetime import datetime
 import re
 
+from . import estimate_designer as designer
 from . import estimate_embedded as embedded
 from . import estimate_works as works
 from . import estimate_primary as primary
@@ -14,7 +15,7 @@ from . import estimate_pvc as pvc
 from . import estimate_lighting as lighting
 from . import estimate_embedded_installation as installation
 from . import estimate_layout as layout
-from . import estimate_liner_corner as corner
+from . import estimate_liner, estimate_liner_corner as corner
 from . import estimate_finishing_work as finishing_work
 from . import estimate_consumables as consumables
 from . import estimate_temperature_control as temperature
@@ -189,25 +190,31 @@ def normalize_inputs(raw):
         raw["heating"] = selected[0] if selected else "none"
     data = {"title": string(raw.get("title", ""), "Название расчёта", required=True)}
     data['uv_enabled'] = boolean(raw.get('uv_enabled', False))
-    for key, label, low, high in [
-        ("length", "Длина", ".1", "100"), ("width", "Ширина", ".1", "100"),
-        ("depth_start", "Глубина воды в начале", ".1", "10"), ("depth_end", "Глубина воды в конце", ".1", "10"),
-        ("turnover_hours", "Время оборота воды", ".5", "24"),
-    ]:
-        data[key] = str(number(raw.get(key), label, minimum=low, maximum=high))
-    for field, label in (("bowl_height", "Полная внутренняя высота чаши"), ("wall_thickness", "Толщина стен"), ("slab_thickness", "Толщина плиты")):
-        if field in raw:
-            data[field] = _optional(number(raw.get(field), label, optional=True, minimum=".001", maximum="10"))
-    if 'freeboard' in raw:
-        freeboard=number(raw.get('freeboard'),'Высота борта над водой',optional=True,minimum='0',maximum='3')
-        data['freeboard']=str(freeboard) if freeboard is not None else None
-        data['bowl_height']=str(Decimal(data['depth_start'])+freeboard) if freeboard is not None else None
-        if data['bowl_height'] and Decimal(data['bowl_height'])>10:
-            raise EstimateInputError('Полная высота чаши превышает 10 м.')
-        raw['bowl_height']=data['bowl_height']
+    if 'designer_takeoff' in raw:
+        takeoff = designer.normalize(raw['designer_takeoff'])
+        measured = designer.parameters(takeoff)
+        data.update(measured, designer_takeoff=takeoff)
+        raw.update(measured)
+    else:
+        for key, label, low, high in [
+            ("length", "Длина", ".1", "100"), ("width", "Ширина", ".1", "100"),
+            ("depth_start", "Глубина воды в начале", ".1", "10"), ("depth_end", "Глубина воды в конце", ".1", "10"),
+            ("turnover_hours", "Время оборота воды", ".5", "24"),
+        ]:
+            data[key] = str(number(raw.get(key), label, minimum=low, maximum=high))
+        for field, label in (("bowl_height", "Полная внутренняя высота чаши"), ("wall_thickness", "Толщина стен"), ("slab_thickness", "Толщина плиты")):
+            if field in raw:
+                data[field] = _optional(number(raw.get(field), label, optional=True, minimum=".001", maximum="10"))
+        if 'freeboard' in raw:
+            freeboard=number(raw.get('freeboard'),'Высота борта над водой',optional=True,minimum='0',maximum='3')
+            data['freeboard']=str(freeboard) if freeboard is not None else None
+            data['bowl_height']=str(Decimal(data['depth_start'])+freeboard) if freeboard is not None else None
+            if data['bowl_height'] and Decimal(data['bowl_height'])>10:
+                raise EstimateInputError('Полная высота чаши превышает 10 м.')
+            raw['bowl_height']=data['bowl_height']
     data.update(construction.normalize(raw))
     data.update(delivery.normalize(raw))
-    if data.get("bowl_height"):
+    if data.get("bowl_height") and "designer_takeoff" not in data:
         if Decimal(data["depth_start"]) != Decimal(data["depth_end"]):
             raise EstimateInputError("Расчёт полной чаши пока поддерживает горизонтальное дно: глубины воды должны совпадать.")
         if Decimal(data["depth_start"]) > Decimal(data["bowl_height"]):
@@ -235,7 +242,8 @@ def normalize_inputs(raw):
     if 'lighting' in raw:
         data['lighting'] = string(raw['lighting'], 'Освещение', 10)
         if data['lighting'] not in {'yes','no'}: raise EstimateInputError('Выберите наличие освещения.')
-        value = number(raw.get('light_count'), 'Число прожекторов', optional=True, minimum='1', maximum='100', places=None)
+        light_limit = '1500' if data.get('designer_takeoff', {}).get('format') in designer.EDITABLE_FORMATS else '100'
+        value = number(raw.get('light_count'), 'Число прожекторов', optional=True, minimum='1', maximum=light_limit, places=None)
         if value is not None and value != value.to_integral_value(): raise EstimateInputError('Число прожекторов должно быть целым.')
         data['light_count'] = str(value) if value is not None else None
     data["required_head"] = _optional(number(raw.get("required_head"), "Расчётный напор", optional=True, minimum=".1", maximum="100"))
@@ -267,6 +275,8 @@ def normalize_inputs(raw):
 
 
 def geometry(data):
+    if data.get('designer_takeoff'):
+        return designer.metrics(data['designer_takeoff'])
     length, width, d1, d2, hours = (Decimal(data[k]) for k in ("length", "width", "depth_start", "depth_end", "turnover_hours"))
     average = (d1 + d2) / 2
     floor = (length * length + (d2 - d1) ** 2).sqrt() * width
@@ -318,7 +328,8 @@ def heating_requirement(inputs):
     if any(inputs.get(k) is None for k in keys):
         return {"mode": "incomplete", "power": None}
     start, target, hours, reserve = (Decimal(inputs[k]) for k in keys)
-    volume = Decimal(inputs["length"]) * Decimal(inputs["width"]) * (Decimal(inputs["depth_start"]) + Decimal(inputs["depth_end"])) / 2
+    volume = Decimal(inputs["designer_takeoff"]["geometry"]["volume"]) if inputs.get("designer_takeoff") else (
+        Decimal(inputs["length"]) * Decimal(inputs["width"]) * (Decimal(inputs["depth_start"]) + Decimal(inputs["depth_end"])) / 2)
     location_factor = Decimal("1.5") if inputs["location"] == "outdoor" else Decimal(1)
     power = Decimal("1.16") * volume * (target - start) / hours * (1 + reserve / 100) * location_factor
     return {"mode": "estimated", "power": str(power.quantize(Decimal(".001"), rounding=ROUND_UP))}
@@ -350,9 +361,16 @@ def finish_rows(finish, metrics, variant="economy", include_works=True):
     rows = []
     for key, name in zip(('finish_material', 'finish_work'), names):
         basis = 'finish_stock' if finish == 'film' and key == 'finish_material' else 'finish_net'
-        rows.append(make_row(key, name, 'м²', embedded.ceil_quantity(metrics[basis]), basis))
+        qty = embedded.ceil_quantity(metrics[basis])
+        if basis == 'finish_stock' and 'liner_cut_area' in metrics:
+            name, basis = 'Основная плёнка ПВХ по раскрою', 'liner_cut_area'
+            qty = metrics[basis]
+        rows.append(make_row(key, name, 'м²', qty, basis))
     if finish == 'film':
         rows.append(make_row('finish_geotextile', 'Геотекстиль под плёнку (+15% запас)', 'м²', embedded.ceil_quantity(metrics['finish_stock']), 'finish_stock', 'geotextile'))
+        if Decimal(metrics.get('liner_grip_area', '0')) > 0:
+            rows.append(make_row('finish_grip', 'Противоскользящая плёнка на проступи по раскрою', 'м²',
+                                 metrics['liner_grip_area'], 'liner_grip_area'))
     for row in rows:
         row["finish_type"] = finish
     works.identify(rows[1])
@@ -445,6 +463,7 @@ def generate(raw):
         variants[key] = {"embedded_profile": embedded.DEFAULTS[key], "blocks": [{"id": bid, "title": title, "excluded": False, "reason": "", "rows": rowsets[bid]} for bid, title in BLOCKS.items() if package or bid != construction.MATERIAL_BLOCK]}
     result = {"schema": 1, "inputs": inputs, "variants": variants, "table_links": dict(DEFAULT_TABLE_LINKS), "geometry": metrics, "heating_accessories": 1, "level_system": 1, "level_shared_inlet": 1, "auxiliary_version": 1, "plaster_systems": 1, "visible_rounding": 1}
     if package: result.update(construction_version=1, construction_quantity_version=2)
+    designer.add_rows(result)
     ensure_heating_rows(result)
     works.add_works(result, fresh=True)
     technology.initialize_fresh(result)
@@ -631,7 +650,7 @@ def normalize_snapshot(raw):
                 if not isinstance(rid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", rid) or rid in row_ids:
                     raise EstimateInputError("Строки должны иметь уникальные идентификаторы.")
                 row_ids.add(rid)
-                if not isinstance(row.get("kind"), str) or row["kind"] not in KINDS or not isinstance(row.get("basis", ""), str) or row.get("basis", "") not in {"", "contact_work", "filter_load", "filter_valve", "lighting", "liner_corner", "finish_area", "finish_net", "finish_stock", "surface", "perimeter", "volume", "concrete_total", "exchanger_quantity", "embedded_work", "level_system", *embedded.ROLES, *technology.BASES, *construction.BASES, *delivery.BASES, *plaster_systems.BASES}:
+                if not isinstance(row.get("kind"), str) or row["kind"] not in KINDS or not isinstance(row.get("basis", ""), str) or row.get("basis", "") not in {"", "contact_work", "filter_load", "filter_valve", "lighting", "liner_corner", "finish_area", "finish_net", "finish_stock", *designer.LINER_BASES, "surface", "perimeter", "volume", "concrete_total", "exchanger_quantity", "embedded_work", "level_system", *embedded.ROLES, *technology.BASES, *construction.BASES, *delivery.BASES, *plaster_systems.BASES}:
                     raise EstimateInputError("Некорректный тип строки.")
                 item = {"id": rid, "kind": row["kind"], "basis": row.get("basis", "")}
                 item["filter_parent"] = string(row.get("filter_parent", ""), "Связанный фильтр", 64)
@@ -644,6 +663,8 @@ def normalize_snapshot(raw):
                 if item['embedded_role'] not in {'', *embedded.ROLES} or item['embedded_profile'] not in {'', *embedded.PROFILES}:
                     raise EstimateInputError('Некорректная комплектация закладной.')
                 item["finish_type"] = string(row.get("finish_type", ""), "Тип отделки", 20)
+                if cut := estimate_liner.cut_requirement(result['inputs'].get('designer_takeoff'), item):
+                    item['cut_roll'] = cut
                 if item["finish_type"] not in {"", *FINISHES}:
                     raise EstimateInputError("Некорректный тип отделки строки.")
                 for field, limit in (("name", 200), ("unit", 20), ("brand", 80), ("model", 120), ("reason", 300), ("rate_source", 300), ("selection_note", 1000), ("catalog_review_note", 1000), ("delivery_computed_note", 1000)):
@@ -660,8 +681,13 @@ def normalize_snapshot(raw):
                 works.identify(item)
                 # Package quantities are exact geometry results. Turning off auto
                 # must not round that saved quantity and silently change the charge.
-                quantity_places = None if result.get("construction_version") and item["basis"] in construction.BASES else 3
-                item["quantity"] = _optional(number(row.get("quantity"), "Количество", minimum="0", maximum="1000000", places=quantity_places, optional=item["kind"] in {"work", "filter_media", "filter_gravel", "filter_valve", *lighting.ROLES} or item["basis"] in {"concrete_total", "exchanger_quantity", "liner_corner", "contact_work", *technology.BASES, *construction.BASES, *plaster_systems.BASES}))
+                quantity_places = None if (result.get("construction_version") and item["basis"] in construction.BASES or item["basis"] in designer.LINER_BASES) else 3
+                raw_quantity = row.get("quantity")
+                if item.get('cut_roll') and item['auto_quantity'] and not item['existing']:
+                    if item['unit'] != 'м²':
+                        raise EstimateInputError('Автоматическое количество плёнки по раскрою задаётся в м².')
+                    raw_quantity = result['inputs']['designer_takeoff']['liner'][item['cut_roll']['layer']]['area']
+                item["quantity"] = _optional(number(raw_quantity, "Количество", minimum="0", maximum="1000000", places=quantity_places, optional=item["kind"] in {"work", "filter_media", "filter_gravel", "filter_valve", *lighting.ROLES} or item["basis"] in {"concrete_total", "exchanger_quantity", "liner_corner", "contact_work", *technology.BASES, *construction.BASES, *plaster_systems.BASES}))
                 if boolean(row.get("quantity_edited", False)) and not item["auto_quantity"] and re.fullmatch(r"(?:шт\.?|компл\.?|комплект(?:а|ов)?|упак\.?|пара|пар)", item["unit"], re.IGNORECASE):
                     entered = number(row.get("quantity"), "Количество", maximum="1000000", optional=True, places=None)
                     if entered is not None and entered != entered.to_integral_value():
@@ -775,7 +801,6 @@ def evaluate(raw):
                 if included or row["existing"]:
                     physical.append(row)
                 charged = included and not row["existing"]
-                from . import estimate_liner
                 row["price_conversion_note"] = estimate_liner.note(row)
                 from . import estimate_plaster_catalog
                 if row["kind"]=="plaster_component":row["price_conversion_note"]=estimate_plaster_catalog.note(row)
@@ -812,7 +837,9 @@ def evaluate(raw):
             warnings.append('Вывоз: предполагается повторное использование пригодного грунта для засыпки, без разрыхления; подтвердите допущение и фактическое количество.')
             if any('ПРР: база неполная' in n for n in variant.get('construction_notes',[])):
                 warnings.append('База ПРР неполная: масса и способ разгрузки части материалов уточняются.')
-        if result["inputs"].get("bowl_height"):
+        if result['inputs'].get('designer_takeoff'):
+            warnings.append('Геометрия чаши и количество закладных взяты из ведомости конструктора. Земляные работы и армирование уточняются отдельно.')
+        elif result["inputs"].get("bowl_height"):
             warnings.append("Геометрия прямоугольной чаши с горизонтальным дном, без ступеней и лавок. Дополнительные строительные слои учитываются только при явном выборе технологии. Армирование и прочность требуют проекта.")
             if "concrete_total" not in result["geometry"]:
                 warnings.append("Объём бетона не определён: укажите толщины стен и плиты.")
@@ -825,7 +852,8 @@ def evaluate(raw):
             unresolved = [embedded.ROLES[r['embedded_role']] for r in embedded_block['rows'] if not r['excluded'] and not r['existing'] and r.get('embedded_role') and not r['model']]
             if unresolved:
                 warnings.append('Закладные: не найдены подходящие товары для ' + embedded.PROFILES[variant['embedded_profile']] + ' и выбранной отделки: ' + ', '.join(unresolved) + '. Количества рассчитаны, цены требуют уточнения.')
-            warnings.append('Количество закладных предварительное: по площади зеркала и расходу фильтрации. Проверьте пропускную способность конкретных моделей и размещение форсунок. Количество сливов — предварительная комплектация, не подтверждение безопасности всасывания.')
+            if not result['inputs'].get('designer_takeoff'):
+                warnings.append('Количество закладных предварительное: по площади зеркала и расходу фильтрации. Проверьте пропускную способность конкретных моделей и размещение форсунок. Количество сливов — предварительная комплектация, не подтверждение безопасности всасывания.')
         variant['embedded_counts'] = embedded.counts(result['inputs'], result['geometry'], variant)
         for row in physical:
             origin = row.get("catalog")
@@ -951,6 +979,8 @@ def recalculate(raw, inputs):
             for row in block["rows"]:
                 if row["kind"] == "heater":
                     row["heating_type"] = row_heating_type(row, result["inputs"])
+    if old_inputs.get("designer_takeoff") and isinstance(inputs, dict):
+        inputs = {**inputs, "designer_takeoff": old_inputs["designer_takeoff"]}
     result["inputs"] = normalize_inputs(delivery.defaults(inputs))
     result['visible_rounding'] = 1
     pvc.upgrade_rates(result)
@@ -993,7 +1023,9 @@ def recalculate(raw, inputs):
                         row['basis'] = 'finish_stock'
                     elif row['id'].startswith(('finish_material', 'finish_work')):
                         row['basis'] = 'finish_net'
-                    row['quantity'] = embedded.ceil_quantity(metrics[row['basis']])
+                    if row.get('finish_type') == 'film' and row['id'].startswith('finish_material') and 'liner_cut_area' in metrics:
+                        row['basis'] = 'liner_cut_area'
+                    row['quantity'] = metrics[row['basis']] if row['basis'] in designer.LINER_BASES else embedded.ceil_quantity(metrics[row['basis']])
     ensure_heating_rows(result)
     lighting.sync(result, create=True)
     update_construction_quantities(result)

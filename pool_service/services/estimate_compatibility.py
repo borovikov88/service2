@@ -35,14 +35,30 @@ def annotate(snapshot, variant):
     active = physical_rows(variant)
     flow, note = duty(snapshot, variant)
     filters = [r for r in active if r['kind'] == 'filter']
+    takeoff = snapshot['inputs'].get('designer_takeoff')
+
+    def flow_role(row):
+        if takeoff and row['id'] == 'designer_floorReturn':
+            return 'inlet'
+        return row['kind']
+
     for b in variant['blocks']:
         for row in b['rows']:
             row['compatibility'] = None
-            role = row['kind']
+            role = flow_role(row)
             if row not in active or role not in ('filter', 'skimmer', 'inlet'):
                 continue
             editable = not b['excluded'] and not row['excluded'] and not row['existing']
             message, can_auto = '', False
+            from_plan = takeoff and role in ('inlet', 'skimmer')
+            plan_note = ''
+            if from_plan:
+                expected = sum(f['quantity'] for f in takeoff['fittings'] if f['kind'] in
+                               (('wallReturn', 'floorReturn') if role == 'inlet' else ('skimmer',)))
+                matched = [r for r in active if flow_role(r) == role]
+                if (any(r['quantity'] is None or r['unit'] != 'шт.' for r in matched)
+                        or sum(filtration_quantity(r) for r in matched) != expected):
+                    plan_note = f'По ведомости конструктора {expected} шт. Проверьте ручную правку в смете.'
             if flow is None:
                 message = note
             elif role == 'filter':
@@ -55,9 +71,9 @@ def annotate(snapshot, variant):
                         message = f'Проверьте фильтр: {capacity_text}, требуется от {flow.normalize():f} м³/ч. ' + note
                         can_auto = editable and row['unit'] in ('шт.', 'компл.')
             else:
-                rows = [r for r in active if r['kind'] == role]
-                if any(r['unit'] != 'шт.' for r in rows):
-                    row['compatibility'] = {'message': 'Проверьте единицу измерения закладных: для расчёта количества нужны штуки.', 'can_auto': False, 'kind': role}
+                rows = [r for r in active if flow_role(r) == role]
+                if any(r['unit'] != 'шт.' or r['quantity'] is None for r in rows):
+                    row['compatibility'] = {'message': ('Проверьте количество и единицу измерения закладных: для расчёта нужны штуки. ' + plan_note).strip(), 'can_auto': False, 'kind': role}
                     continue
                 actual = sum(filtration_quantity(r) for r in rows)
                 required = max(1 if role == 'skimmer' else 2,
@@ -67,7 +83,9 @@ def annotate(snapshot, variant):
                 if actual < required:
                     noun = 'скиммеров' if role == 'skimmer' else 'форсунок'
                     message = f'Проверьте количество {noun}: {actual.normalize():f}, нужно от {required} для {flow.normalize():f} м³/ч. ' + note
-                    can_auto = editable and row['unit'] == 'шт.' and row.get('embedded_role') == role
+                    can_auto = not from_plan and editable and row['unit'] == 'шт.' and row.get('embedded_role') == role
+            if plan_note:
+                message = plan_note + ' ' + message
             if message:
                 row['compatibility'] = {'message': message.strip(), 'can_auto': bool(can_auto), 'kind': role}
 

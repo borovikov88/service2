@@ -6,11 +6,12 @@ import {capturePosition, restorePosition, installQuickVariants} from './viewport
 import {tableLinked, setTableLinked, applyLinkedRowChange, applyLinkedAdd, applyLinkedRowExcluded, applyLinkedTableExcluded} from './table-links.js?v=1';
 import {installHelp} from './help.js?v=6';
 import {displayNumber, money, indivisible, exactNumber, cleanNote, bindNumber, rawValue, installNumbers} from './numbers.js?v=3';
-import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, quantityRequired, moveRow} from './state.js?v=19';
+import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, quantityRequired, moveRow} from './state.js?v=20';
 
 const root = document.querySelector('#pool-estimator');
 const $ = selector => root.querySelector(selector);
 const form = $('#pe-parameters');
+const newEstimateForm = form.cloneNode(true);
 
 const titles = {economy: 'Эконом', standard: 'Стандарт', premium: 'Премиум'};
 installNumbers(root);
@@ -169,6 +170,7 @@ async function run(action) {
   try { await action(); return true; } catch (error) { status(error.message, true); return false; }
   finally {
     disabled.forEach(([el, was]) => { el.disabled = was; }); busy = false;
+    form.elements.lighting.disabled = editableDesigner(snapshot?.inputs?.designer_takeoff);
     if (autosaveDue) setTimeout(autosave, 0);
   }
 }
@@ -219,9 +221,48 @@ function renderRowCheck(row, blockId) {
   const check = row.compatibility;
   return check ? `<span>${esc(check.message)}</span>${check.can_auto ? `<button type="button" class="pe-link" data-auto-row="${row.id}" data-block="${blockId}">Подобрать автоматически</button>` : ''}` : '';
 }
+function editableDesigner(d) { return ['aqualine.pool-takeoff/2','aqualine.pool-takeoff/3'].includes(d?.format); }
+const measuredFields = ['length', 'width', 'depth_start', 'depth_end', 'turnover_hours', 'freeboard', 'wall_thickness', 'slab_thickness', 'inlet_flow', 'skimmer_flow', 'skimmer_area'];
+function renderDesigner() {
+  const d = snapshot.inputs.designer_takeoff;
+  $('#pe-designer-summary').hidden = !d;
+  $('.pe-pool-illustration').style.display = d ? 'none' : '';
+  for (const name of measuredFields) {
+    const field = form.elements.namedItem(name);
+    if (field) field.readOnly = Boolean(d);
+  }
+  for (const [name, normal, imported] of [['depth_start','Глубина воды в начале, м','Минимальная глубина, м'],['depth_end','Глубина воды в конце, м','Максимальная глубина, м']]) {
+    const label = form.elements.namedItem(name)?.labels?.[0];
+    if (label?.firstChild?.nodeType === Node.TEXT_NODE) label.firstChild.nodeValue = d ? imported : normal;
+  }
+  const fromLightingPlan = editableDesigner(d);
+  form.elements.light_count.readOnly = fromLightingPlan;
+  form.elements.lighting.disabled = fromLightingPlan;
+  if (!d) return;
+  const g = d.geometry, rows = [
+    ['Чаша',d.pool_type === 'overflow' ? 'Переливная' : 'Скиммерная'],
+    ...[['Плита дна','slab_concrete'],['Стены чаши','wall_concrete'],['Уступы плиты','step_web'],['Надбетонка','fill'],['Римская лестница','stairs'],['Приямок прежнего проекта','pit'],['Жёлоб','gutter_concrete'],['Техпомещение','room_concrete']].filter(([,k])=>Number(g[k])>0).map(([label,k])=>[label,displayNumber(g[k])+' м³']),
+    ...[['Дно и проступи','floor_area'],['Стены и вертикальные грани','side_area'],['Отделка жёлоба','gutter_area']].filter(([,k])=>Number(g[k])>0).map(([label,k])=>[label,displayNumber(g[k])+' м²']),
+    ...(Number(g.gutter_length)?[['Длина жёлоба',displayNumber(g.gutter_length)+' м']]:[])
+  ];
+  if(d.liner){
+    for(const [key,name] of [['base','Основная плёнка по раскрою'],['grip','Противоскользящие накладки']]){
+      const layer=d.liner[key];
+      if(Number(layer.linear)) rows.push([name,displayNumber(layer.linear)+' пог. м × '+displayNumber(layer.width)+' м · '+displayNumber(layer.area)+' м²']);
+    }
+    rows.push(['Наружный уголок',displayNumber(d.liner.angle.total)+' м · '+d.liner.angle.sticks+' шт. по 2 м']);
+  }
+  const labels={light:'Подводный светильник',floorReturn:'Форсунка донная',wallReturn:'Форсунка стеновая',skimmer:'Скиммер',suction:'Стеновой водозабор',drain:'Донный слив',ladder:'Навесная лестница'};
+  for(const f of d.fittings) rows.push([labels[f.kind]+(f.steps?' · ступеней '+f.steps:''), f.quantity+' шт.']);
+  if(d.client) rows.push(['Клиент',d.client]);
+  if(d.sump) rows.push(['В том числе приямок в техпомещении',displayNumber(d.sump.concrete)+' м³']);
+  if(d.hatch) rows.push(['Люк техпомещения',displayNumber(Number(d.hatch.length)*1000)+' × '+displayNumber(Number(d.hatch.width)*1000)+' мм']);
+  $('#pe-designer-values').innerHTML = '<p>Геометрия, расход и состав закладных взяты с плана. Для изменения геометрии загрузите новую ведомость. Земляные работы и армирование уточняются в смете.</p><dl>'+rows.map(([name,value])=>'<dt>'+esc(name)+'</dt><dd>'+esc(value)+'</dd>').join('')+'</dl>';
+}
 function renderTotals() {
   const position = capturePosition(root);
   const g = snapshot.geometry;
+  renderDesigner();
   const prices = snapshot.prices;
   $('#pe-price-date').textContent = `Дата цен: ${prices?.checked_at ? new Date(prices.checked_at).toLocaleDateString('ru-RU') : 'не указана'}${prices?.mixed ? ' · наиболее ранняя из использованных' : ''}${prices?.manual ? ' · ручные цены проверяются отдельно' : ''}`;
   heatingFields();
@@ -327,6 +368,31 @@ async function loadProject(id, version = '') {
     loadMissingImages(snapshot);
   });
 }
+async function importDesigner(takeoff) {
+  if (!['aqualine.pool-takeoff/1','aqualine.pool-takeoff/2','aqualine.pool-takeoff/3'].includes(takeoff?.format)) throw new Error('Выберите «Для сметы Service2» в конструкторе и загрузите полученную ведомость.');
+  const blank = newEstimateForm;
+  const defaults = new FormData(blank), heatingTypes = defaults.getAll('heating_types');
+  const values = {...Object.fromEntries(defaults), heating_types: heatingTypes, heating: heatingTypes[0] || 'none',
+    uv_enabled: Boolean(blank.elements.uv_enabled?.checked), designer_takeoff:takeoff, title:takeoff.title, finish:takeoff.finish};
+  const data = await api({action:'generate', inputs:values});
+  clearTimeout(timer); sequence++;
+  snapshot=data.snapshot; projectId=null; revision=0; loadedVersion=null; versions=[]; selected='economy';
+  dirty=true; parametersDirty=false; resumeAutosave();
+  showCatalogStatus(data); fillParameters(); renderEditor(); renderHistory(); rememberLocation();
+  status('Ведомость принята в новый расчёт. '+(data.catalog_error || 'Проверьте комплектацию и цены перед сохранением версии.'), Boolean(data.catalog_error));
+}
+$('#pe-designer-import').addEventListener('click', () => { if (!busy) $('#pe-designer-file').click(); });
+$('#pe-designer-file').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file || busy || !discardAllowed()) return;
+  await run(async () => {
+    if (file.size > 65536) throw new Error('Ведомость конструктора должна быть меньше 64 КБ.');
+    let takeoff;
+    try { takeoff = JSON.parse(await file.text()); } catch { throw new Error('Выберите файл .takeoff.json из конструктора бассейна.'); }
+    await importDesigner(takeoff);
+  });
+});
 async function generateNew() {
   // Collect form values before run disables the controls.
   if (!form.reportValidity()) return;
@@ -971,7 +1037,9 @@ for (const id of ['#pe-image-dialog', '#pe-catalog-dialog']) {
 for (const el of form.querySelectorAll('input[type=number]')) el.value=exactNumber(el.value);
 const initial = new URL(location.href).searchParams;
 $('#pe-project-search').value = initial.get('q') || '';
-if (initial.get('id')) await loadProject(initial.get('id'), initial.get('version') || '');
+const transferred = document.getElementById('pe-initial-takeoff');
+if (transferred) await run(() => importDesigner(JSON.parse(transferred.textContent)));
+else if (initial.get('id')) await loadProject(initial.get('id'), initial.get('version') || '');
 else await generateNew();
 
 form.elements.tech_insulation_wall_height.addEventListener('input', () => { form.elements.tech_insulation_wall_height_mode.value = 'manual'; });

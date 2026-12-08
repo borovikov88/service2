@@ -8,7 +8,7 @@ RATE = Decimal('350')
 def values(snapshot):
     inputs = snapshot['inputs']
     length, width = (Decimal(inputs[k]) for k in ('length', 'width'))
-    if inputs.get('bowl_height'):
+    if inputs.get('bowl_height') and not inputs.get('designer_takeoff'):
         area = length * width + 2 * (length + width) * Decimal(inputs['bowl_height'])
     else:
         # Preserve the established sloped-floor geometry of legacy estimates.
