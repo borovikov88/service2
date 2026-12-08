@@ -947,11 +947,26 @@ root.addEventListener('error', event => {
   if (event.target.id === 'pe-image-large') { event.target.hidden = true; $('#pe-image-error').hidden = false; }
 }, true);
 $('#pe-image-dialog').addEventListener('close', () => { $('#pe-image-large').removeAttribute('src'); });
-for (const id of ['#pe-image-dialog', '#pe-catalog-dialog']) $(id).addEventListener('click', event => {
-  if (busy || event.target !== event.currentTarget) return;
-  const r = event.currentTarget.getBoundingClientRect();
-  if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) event.currentTarget.close();
-});
+for (const id of ['#pe-image-dialog', '#pe-catalog-dialog']) {
+  const dialog = $(id);
+  let backdropPointer = null;
+  const outside = event => {
+    const r = dialog.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+  };
+  dialog.addEventListener('pointerdown', event => {
+    backdropPointer = !busy && event.isPrimary && event.button === 0 && event.target === dialog && outside(event)
+      ? event.pointerId : null;
+  });
+  dialog.addEventListener('pointercancel', () => { backdropPointer = null; });
+  dialog.addEventListener('close', () => { backdropPointer = null; });
+  dialog.addEventListener('click', event => {
+    // A selection dragged out of the dialog also produces a click on the dialog.
+    const startedOutside = backdropPointer !== null && (event.pointerId === undefined || event.pointerId === backdropPointer);
+    backdropPointer = null;
+    if (!busy && startedOutside && event.target === dialog && outside(event)) dialog.close();
+  });
+}
 
 for (const el of form.querySelectorAll('input[type=number]')) el.value=exactNumber(el.value);
 const initial = new URL(location.href).searchParams;
