@@ -148,7 +148,7 @@ def _trade_header(writer, entity, body, intent):
     if not org or type(org["НДСВключатьВСтоимость"]) is not bool:
         raise WriteError("Не удалось определить учёт входящего НДС организации.")
     body.setdefault("НДСВключатьВСтоимость", org["НДСВключатьВСтоимость"])
-    contract = resolve_contract(writer, body)
+    contract = resolve_contract(writer, entity, body)
     currency = resolve_currency(writer, body, intent, contract)
     if str(currency["Code"]).strip() == "643":
         for field in ("Курс", "Кратность"):

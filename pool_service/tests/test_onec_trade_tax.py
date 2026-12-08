@@ -31,7 +31,8 @@ CUSTOMER_STOCK.update({"Номенклатура": S, "Номенклатура_
 class TradeTaxTests(SimpleTestCase):
     def setUp(self):
         additions = {POLICY: {"Period": D, "Организация_Key": G, "ПрименяетсяОсвобождениеОтУплатыНДС": B, "СтавкаНалогообложенияПриУСН": S},
-                     "Catalog_ДоговорыКонтрагентов": {**CAT, "Owner": S, "Owner_Type": S, "Организация_Key": G, "ВалютаРасчетов_Key": G, "Недействителен": B},
+                     "Catalog_ДоговорыКонтрагентов": {**CAT, "Owner": S, "Owner_Type": S, "Организация_Key": G, "ВалютаРасчетов_Key": G, "Недействителен": B,
+                         "ВидДоговора": S, "ДатаДоговора": D, "СрокДействия": D},
                      "Catalog_СтруктурныеЕдиницы": CAT}
         for entity in TRADE:
             additions[entity] = {**SCHEMA[ORDER], "СтруктурнаяЕдиница_Key": G, "ПоложениеСклада": S, "Договор_Key": G,
@@ -259,19 +260,23 @@ class TradeTaxTests(SimpleTestCase):
         from pool_service.services.onec_trade_contracts import CONTRACTS, verify_auto_contract
         self.fresh.objects[SUPPLIER][0]["ВестиРасчетыПоДоговорам"] = True
         card = {"Owner": self.fresh.supplier, "Owner_Type": "StandardODATA." + SUPPLIER,
-                "Организация_Key": self.fresh.organ, "ВалютаРасчетов_Key": self.fresh.currency, "Недействителен": False}
+                "Организация_Key": self.fresh.organ, "ВалютаРасчетов_Key": self.fresh.currency, "Недействителен": False,
+                "ВидДоговора": "СПоставщиком", "ДатаДоговора": "0001-01-01T00:00:00", "СрокДействия": "0001-01-01T00:00:00"}
         self.fresh.seed(CONTRACTS, **{**card, "Owner": str(uuid4())})
         self.fresh.seed(CONTRACTS, **{**card, "Организация_Key": str(uuid4())})
         self.fresh.seed(CONTRACTS, **{**card, "Недействителен": True})
         self.fresh.seed(CONTRACTS, **card, DeletionMark=True)
+        self.fresh.seed(CONTRACTS, **{**card, "ВидДоговора": "СПокупателем"})
+        self.fresh.seed(CONTRACTS, **{**card, "ДатаДоговора": "2026-12-02T00:00:00"})
+        self.fresh.seed(CONTRACTS, **{**card, "СрокДействия": "2026-11-30T00:00:00"})
         selected = self.fresh.seed(CONTRACTS, **card)
         body = self.compile()
         self.assertEqual(body["Договор_Key"], selected)
         approved = deepcopy(self.writer.trade_contract_source)
-        verify_auto_contract(self.writer, body, approved)
+        verify_auto_contract(self.writer, ORDER, body, approved)
         self.fresh.objects[CONTRACTS][-1]["ВалютаРасчетов_Key"] = str(uuid4())
         with self.assertRaisesRegex(WriteError, "изменился"):
-            verify_auto_contract(self.writer, body, approved)
+            verify_auto_contract(self.writer, ORDER, body, approved)
         with self.assertRaisesRegex(WriteError, "Валюта"):
             self.compile()
         self.fresh.objects[CONTRACTS][-1]["ВалютаРасчетов_Key"] = self.fresh.currency
@@ -281,6 +286,35 @@ class TradeTaxTests(SimpleTestCase):
         self.args["fields"] = {"Договор_Key": selected}
         self.assertEqual(self.compile()["Договор_Key"], selected)
         self.assertIsNone(self.writer.trade_contract_source)
+        self.assertFalse(self.fresh.posts)
+
+    def test_auto_contract_requires_matching_kind_and_valid_dates(self):
+        from pool_service.services.onec_trade_contracts import CONTRACTS, verify_auto_contract
+        self.fresh.objects[SUPPLIER][0]["ВестиРасчетыПоДоговорам"] = True
+        key = self.fresh.seed(CONTRACTS, Owner=self.fresh.supplier, Owner_Type="StandardODATA." + SUPPLIER,
+            Организация_Key=self.fresh.organ, ВалютаРасчетов_Key=self.fresh.currency, Недействителен=False,
+            ВидДоговора="СПокупателем", ДатаДоговора="2026-12-01T00:00:00", СрокДействия="2026-12-01T00:00:00")
+        card = self.fresh.objects[CONTRACTS][0]
+        with self.assertRaisesRegex(WriteError, "договор"):
+            self.compile()
+        self.args["document_type"] = CUSTOMER_ORDER
+        self.args["tax"].pop("default_rate")
+        body = self.compile()
+        self.assertEqual(body["Договор_Key"], key)
+        approved = deepcopy(self.writer.trade_contract_source)
+        for field, value in (("ДатаДоговора", "2026-12-02T00:00:00"), ("СрокДействия", "2026-11-30T00:00:00"),
+                             ("СрокДействия", None), ("ДатаДоговора", "2026-12-01T00:00:00Z")):
+            old = card[field]
+            card[field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(WriteError):
+                self.compile()
+            card[field] = old
+        # A still-valid changed end date must invalidate the approved source too.
+        card["СрокДействия"] = "2026-12-31T00:00:00"
+        with self.assertRaisesRegex(WriteError, "изменился"):
+            verify_auto_contract(self.writer, CUSTOMER_ORDER, body, approved)
+        card["СрокДействия"] = "0001-01-01T00:00:00"
+        self.assertEqual(self.compile()["Договор_Key"], key)
         self.assertFalse(self.fresh.posts)
 
     def test_explicit_sales_rate_matches_actual_document_date(self):

@@ -48,7 +48,8 @@ class ExplicitSalesVatMcpTests(TestCase):
             CUSTOMER_ORDER: {**SCHEMA[ORDER], "Автор_Key": G,
                             "Запасы": f"Collection(StandardODATA.{CUSTOMER_STOCK_ROW})"},
             CUSTOMER_ORDER + "_Запасы": {"Ref_Key": G, **CUSTOMER_STOCK},
-            CONTRACTS: {**CAT, "Owner": S, "Owner_Type": S, "Организация_Key": G, "ВалютаРасчетов_Key": G, "Недействителен": B},
+            CONTRACTS: {**CAT, "Owner": S, "Owner_Type": S, "Организация_Key": G, "ВалютаРасчетов_Key": G, "Недействителен": B,
+                        "ВидДоговора": S, "ДатаДоговора": D, "СрокДействия": D},
         }))
         chat_tests.ChatIdentityTests.setUp(self)
         self.enterContext(patch("pool_service.tests.test_onec_writes.xml_schema", side_effect=sales_schema))
@@ -68,7 +69,8 @@ class ExplicitSalesVatMcpTests(TestCase):
     def add_contract(self):
         self.fresh.objects[SUPPLIER][0]["ВестиРасчетыПоДоговорам"] = True
         return self.fresh.seed(CONTRACTS, Owner=self.fresh.supplier, Owner_Type="StandardODATA." + SUPPLIER,
-            Организация_Key=self.fresh.organ, ВалютаРасчетов_Key=self.fresh.currency, Недействителен=False)
+            Организация_Key=self.fresh.organ, ВалютаРасчетов_Key=self.fresh.currency, Недействителен=False,
+            ВидДоговора="СПокупателем", ДатаДоговора="0001-01-01T00:00:00", СрокДействия="0001-01-01T00:00:00")
 
     def no_vat(self):
         self.args["tax"].update(default_rate="Без НДС", expected_vat="0")
