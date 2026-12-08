@@ -40,6 +40,8 @@ def _plan_token(writer, body, intent):
         plan.append(writer.price_source_digest)
     if getattr(writer, "invoice_order_source", None) is not None:
         plan.append(writer.invoice_order_source)
+    if getattr(writer, "trade_contract_source", None) is not None:
+        plan.append(writer.trade_contract_source)
     return _intent_digest(plan)
 
 
@@ -436,6 +438,8 @@ def _document_snapshot(row, writer, authenticated):
                     locked.document_snapshot.update(price_version=1, price_source_digest=writer.price_source_digest)
                 if getattr(writer, "invoice_order_source", None) is not None:
                     locked.document_snapshot["invoice_order_source"] = writer.invoice_order_source
+                if getattr(writer, "trade_contract_source", None) is not None:
+                    locked.document_snapshot["trade_contract_source"] = writer.trade_contract_source
                 locked.save(update_fields=["document_snapshot"])
             snapshot = locked.document_snapshot
     row.document_snapshot = snapshot
@@ -511,12 +515,15 @@ def _run_one(row, writer, source, position, authenticated=None):
         if direct_document and entity in TRADE and (row.document_snapshot or {}).get("trade_version") != 2:
             raise WriteError("Старый план документа не проверен новым расчётом НДС. Подготовьте новый запрос; запись не выполнялась.")
         require_complete_snapshot(entity, body)
+        if direct_document and (row.document_snapshot or {}).get("trade_contract_source"):
+            from .onec_trade_contracts import verify_auto_contract
+            verify_auto_contract(writer, body, row.document_snapshot["trade_contract_source"])
         from .onec_nomenclature_accounts import verify_invoice_accounts
         verify_invoice_accounts(writer, entity, body)
         from .onec_invoice_orders import verify_invoice_order, PROFILES as ORDER_INVOICES
         if direct_document and entity in ORDER_INVOICES:
             verify_invoice_order(writer, entity, body, source, (row.document_snapshot or {}).get("invoice_order_source"))
-        if direct_document and (row.document_snapshot or {}).get("sales_vat_source") == "explicit_general_rate":
+        if direct_document and (row.document_snapshot or {}).get("sales_vat_source") in {"explicit_general_rate", "explicit_no_vat"}:
             # A frozen but never attempted request must observe a newly entered
             # 1C policy. An uncertain POST is reconciled from its original plan.
             checked = document_payload(writer, entity, source, body["Ref_Key"], row.submitted_at)

@@ -124,7 +124,13 @@ class FreshEndpoint:
                 return Response(json.dumps({"value": rows[:6]}).encode())
             assert qs["$top"] in (["1"], ["2"], ["21"])
             rows = self.objects[path]
+            for field, value, target in re.findall(r"(\w+) eq cast\(guid'([^']+)', '([^']+)'\)", qs["$filter"][0]):
+                rows = [r for r in rows if r.get(field) == value and r.get(field + "_Type") == "StandardODATA." + target]
             for field, value in re.findall(r"(\w+) eq (?:guid|datetime)?'((?:''|[^'])*)'", qs["$filter"][0]):
+                if field + "_Type" in SCHEMA[path]:
+                    # In 1C a compound reference is not equal to its JSON UUID string.
+                    rows = []
+                    continue
                 rows = [r for r in rows if str(r.get(field, "")).casefold() == value.replace("''", "'").casefold()]
             for field, literal in re.findall(r"(\w+) eq (true|false|[0-9]+(?:\.[0-9]+)?)(?: |$)", qs["$filter"][0]):
                 value = {"true": True, "false": False}.get(literal, literal)

@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from .onec_write_connection import ITEMS, UNITS, WriteError, guid, reference_filter
 from .onec_trade_currency import resolve_currency
 from .onec_trade_items import stock_item_key
+from .onec_trade_contracts import resolve_contract
 
 PURCHASES = {"Document_ЗаказПоставщику", "Document_ПриходнаяНакладная"}
 SALES = {"Document_ЗаказПокупателя", "Document_РасходнаяНакладная"}
@@ -89,7 +90,7 @@ def _general_rate(document_date):
 
 
 def seller_policy(writer, org, document_date, *, confirmed_general_rate=None):
-    """Prefer effective 1C policy; an explicit general rate can fill an empty history."""
+    """Prefer effective 1C policy; explicit sales terms can fill an empty history."""
     writer.sales_vat_source = None
     fields = ["Period", "Организация_Key", "ПрименяетсяОсвобождениеОтУплатыНДС", "СтавкаНалогообложенияПриУСН"]
     record = writer.latest(POLICY, fields, reference_filter("Организация_Key", org), document_date)
@@ -98,11 +99,14 @@ def seller_policy(writer, org, document_date, *, confirmed_general_rate=None):
         # Access/transport/schema errors and ambiguous records still propagate.
         if confirmed_general_rate is not None:
             label = str(confirmed_general_rate).strip().removesuffix("%").strip()
+            if label.casefold().replace(" ", "") in {"безндс", "none"}:
+                writer.sales_vat_source = "explicit_no_vat"
+                return "БезНДС"
             if label and label.replace(".", "", 1).isdigit() and number(label, "НДС продавца") == Decimal(_general_rate(document_date)):
                 writer.sales_vat_source = "explicit_general_rate"
                 return "Общая"
         raise WriteError("Нет настроек НДС продавца на дату документа. Уточните учётную политику организации в 1С. "
-                         "Если сотрудник подтвердил общую ставку для этой продажи, передайте её явно в tax.default_rate.")
+                         "Если сотрудник подтвердил общую ставку или «Без НДС» для этой продажи, передайте это явно в tax.default_rate.")
     if guid(record["Организация_Key"]) != guid(org):
         raise WriteError("Настройки НДС принадлежат другой организации.")
     exempt = record["ПрименяетсяОсвобождениеОтУплатыНДС"]
@@ -144,17 +148,7 @@ def _trade_header(writer, entity, body, intent):
     if not org or type(org["НДСВключатьВСтоимость"]) is not bool:
         raise WriteError("Не удалось определить учёт входящего НДС организации.")
     body.setdefault("НДСВключатьВСтоимость", org["НДСВключатьВСтоимость"])
-    party_entity = "Catalog_Контрагенты"
-    party = writer.active(party_entity, ["ВестиРасчетыПоДоговорам"], reference_filter("Ref_Key", body["Контрагент_Key"]))
-    if not party or type(party["ВестиРасчетыПоДоговорам"]) is not bool:
-        raise WriteError("Не удалось проверить расчёты по договорам контрагента.")
-    if party["ВестиРасчетыПоДоговорам"] and not body.get("Договор_Key"):
-        raise WriteError("Для этого контрагента укажите договор.")
-    contract = None
-    if body.get("Договор_Key"):
-        contract = writer.active("Catalog_ДоговорыКонтрагентов", ["Owner", "Owner_Type", "Организация_Key", "ВалютаРасчетов_Key", "Недействителен"], reference_filter("Ref_Key", body["Договор_Key"]))
-        if not contract or contract["Недействителен"] is not False or contract["Owner_Type"] != "StandardODATA.Catalog_Контрагенты" or guid(contract["Owner"]) != guid(body["Контрагент_Key"]) or guid(contract["Организация_Key"]) != guid(body["Организация_Key"]):
-            raise WriteError("Договор не относится к выбранной организации и контрагенту либо недействителен.")
+    contract = resolve_contract(writer, body)
     currency = resolve_currency(writer, body, intent, contract)
     if str(currency["Code"]).strip() == "643":
         for field in ("Курс", "Кратность"):

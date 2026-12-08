@@ -223,10 +223,64 @@ class TradeTaxTests(SimpleTestCase):
         self.args["details"] = "Сотрудник подтвердил НДС 22%"
         with self.assertRaisesRegex(WriteError, "Нет настроек"):
             self.compile()
-        for hint in ("0", "Без НДС", "5", "7", "10", "20", "23"):
+        for hint in ("0", "5", "7", "10", "20", "23"):
             self.args["tax"]["default_rate"] = hint
             with self.subTest(hint=hint), self.assertRaises(WriteError):
                 self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_explicit_no_vat_needs_structured_confirmation_and_real_no_vat_rate(self):
+        self.args["document_type"] = CUSTOMER_ORDER
+        self.writer.latest.return_value = None
+        self.args["tax"].pop("default_rate")
+        self.args["lines"][0]["vat_rate"] = "Без НДС"
+        self.args["details"] = "Продажа без НДС"
+        with self.assertRaisesRegex(WriteError, "Нет настроек"):
+            self.compile()
+        self.args["tax"]["default_rate"] = "Без НДС"
+        for inclusive in (True, False):
+            self.args["tax"]["price_includes_vat"] = inclusive
+            body = self.compile()
+            self.assertEqual(self.writer.sales_vat_source, "explicit_no_vat")
+            self.assertEqual(body["НалогообложениеНДС"], "НеОблагаетсяНДС")
+            self.assertEqual(body["СуммаДокумента"], "122.00")
+            self.assertEqual(body["Запасы"][0]["СуммаНДС"], "0.00")
+            self.assertEqual(body["Запасы"][0]["СтавкаНДС_Key"], self.fresh.no_vat)
+            self.assertNotEqual(body["Запасы"][0]["СтавкаНДС_Key"], self.rates[0])
+        self.writer.latest.return_value = self.policy
+        with self.assertRaisesRegex(WriteError, "противоречит"):
+            self.compile()
+        self.writer.latest.side_effect = AccessDenied("denied")
+        with self.assertRaises(AccessDenied):
+            self.compile()
+        self.assertFalse(self.fresh.posts)
+
+    def test_auto_contract_is_unique_scoped_and_currency_checked(self):
+        from pool_service.services.onec_trade_contracts import CONTRACTS, verify_auto_contract
+        self.fresh.objects[SUPPLIER][0]["ВестиРасчетыПоДоговорам"] = True
+        card = {"Owner": self.fresh.supplier, "Owner_Type": "StandardODATA." + SUPPLIER,
+                "Организация_Key": self.fresh.organ, "ВалютаРасчетов_Key": self.fresh.currency, "Недействителен": False}
+        self.fresh.seed(CONTRACTS, **{**card, "Owner": str(uuid4())})
+        self.fresh.seed(CONTRACTS, **{**card, "Организация_Key": str(uuid4())})
+        self.fresh.seed(CONTRACTS, **{**card, "Недействителен": True})
+        self.fresh.seed(CONTRACTS, **card, DeletionMark=True)
+        selected = self.fresh.seed(CONTRACTS, **card)
+        body = self.compile()
+        self.assertEqual(body["Договор_Key"], selected)
+        approved = deepcopy(self.writer.trade_contract_source)
+        verify_auto_contract(self.writer, body, approved)
+        self.fresh.objects[CONTRACTS][-1]["ВалютаРасчетов_Key"] = str(uuid4())
+        with self.assertRaisesRegex(WriteError, "изменился"):
+            verify_auto_contract(self.writer, body, approved)
+        with self.assertRaisesRegex(WriteError, "Валюта"):
+            self.compile()
+        self.fresh.objects[CONTRACTS][-1]["ВалютаРасчетов_Key"] = self.fresh.currency
+        self.fresh.seed(CONTRACTS, **card)
+        with self.assertRaisesRegex(WriteError, "несколько"):
+            self.compile()
+        self.args["fields"] = {"Договор_Key": selected}
+        self.assertEqual(self.compile()["Договор_Key"], selected)
+        self.assertIsNone(self.writer.trade_contract_source)
         self.assertFalse(self.fresh.posts)
 
     def test_explicit_sales_rate_matches_actual_document_date(self):
