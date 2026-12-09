@@ -102,10 +102,20 @@ class FreshEndpoint:
         self.supplier = self.seed(SUPPLIER, Description="Поставщик", ВестиРасчетыПоДоговорам=False)
         self.unit = self.seed(UNITS, Description="шт")
         self.currency = self.seed(CURRENCY, Code="643", Description="Рубль")
+        self.no_vat = self.seed(VAT_RATES, Description="Без НДС", Ставка="0", Расчетная=False, НеОблагается=True, ВидСтавкиНДС="БезНДС")
+
+    def enable_retail_prices(self):
         self.retail = self.seed(RETAIL_TYPES, Description="Розничная цена", ТипВидаЦен="Статический",
             ВалютаЦены_Key=self.currency, ЦенаВключаетНДС=True, Недействителен=False,
             РассчитыватьАвтоматически=False, НесколькоВалютДляЦен=False)
-        self.no_vat = self.seed(VAT_RATES, Description="Без НДС", Ставка="0", Расчетная=False, НеОблагается=True, ВидСтавкиНДС="БезНДС")
+        for item in self.objects[ITEMS]:
+            self.seed_retail_price(item)
+
+    def seed_retail_price(self, item):
+        return self.seed(RETAIL_PRICES, Period="2020-01-01T00:00:00", Номенклатура_Key=item["Ref_Key"],
+            ВидЦен_Key=self.retail, Характеристика_Key="00000000-0000-0000-0000-000000000000",
+            ЕдиницаИзмерения=item["ЕдиницаИзмерения_Key"], ЕдиницаИзмерения_Type="StandardODATA." + UNITS,
+            ВалютаЦены_Key=self.currency, Цена="61", Актуальность=True)
 
     def seed(self, entity, **data):
         if entity == ITEMS:
@@ -114,11 +124,8 @@ class FreshEndpoint:
                     "СчетУчетаЗатрат_Key": "00000000-0000-0000-0000-000000000090", **data}
         obj = {"Ref_Key": str(uuid4()), "DeletionMark": False, **({"Description": "Пример"} if entity.startswith("Catalog_") else {}), **data}
         self.objects[entity].append(obj)
-        if entity == ITEMS:
-            self.seed(RETAIL_PRICES, Period="2020-01-01T00:00:00", Номенклатура_Key=obj["Ref_Key"],
-                ВидЦен_Key=self.retail, Характеристика_Key="00000000-0000-0000-0000-000000000000",
-                ЕдиницаИзмерения=data["ЕдиницаИзмерения_Key"], ЕдиницаИзмерения_Type="StandardODATA." + UNITS,
-                ВалютаЦены_Key=self.currency, Цена="61", Актуальность=True)
+        if entity == ITEMS and hasattr(self, "retail"):
+            self.seed_retail_price(obj)
         return obj["Ref_Key"]
 
     def open(self, req, timeout):

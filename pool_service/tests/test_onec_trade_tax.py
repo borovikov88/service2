@@ -44,6 +44,7 @@ class TradeTaxTests(SimpleTestCase):
         self.enterContext(patch("pool_service.tests.test_onec_writes.xml_schema",
                                 side_effect=lambda: xml_schema({CUSTOMER_STOCK_ROW: CUSTOMER_STOCK})))
         self.fresh = FreshEndpoint()
+        self.fresh.enable_retail_prices()
         self.item = self.fresh.seed(ITEMS, Артикул="SYNTH-01", Code="01", IsFolder=False)
         self.stock = self.fresh.seed("Catalog_СтруктурныеЕдиницы", Description="Тестовый склад")
         self.rates = {}

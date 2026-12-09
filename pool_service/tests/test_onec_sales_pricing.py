@@ -222,7 +222,7 @@ class RetailMcpTests(TestCase):
         self.assertEqual(len(self.fresh.posts), 1)
 
     def test_schema_advertises_retail_and_separate_discount(self):
-        tools = self.rpc("tools/list").json()["result"]["tools"]
+        tools = self.rpc("tools/list", {}).json()["result"]["tools"]
         tool = next(t for t in tools if t["name"] == "create_1c_document")
         self.assertIn("discount_percent", tool["inputSchema"]["properties"]["lines"]["items"]["properties"])
         self.assertIn("Не берите цену из прежних продаж", tool["description"])
