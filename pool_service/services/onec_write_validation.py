@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 
 from .onec_write_connection import IDENT, ITEMS, UNITS, WriteError, guid, reference_filter
-from .onec_trade_tax import TRADE, EXTRA_EXPENSES
+from .onec_trade_tax import TRADE, SALES, EXTRA_EXPENSES
 from .onec_trade_items import stock_item_key
 from .onec_price_setting import PRICE_SETTING
 
@@ -102,7 +102,8 @@ def _link_target(writer, owner_type, field):
                         "Характеристика_Key": "StandardODATA.Catalog_ХарактеристикиНоменклатуры"}.get(field)
     else:
         navigation = writer.edm_navigations.get((owner_type, field.removesuffix("_Key")))
-        declared = None
+        declared = ("StandardODATA.Catalog_ВидыЦен" if field == "ВидЦен_Key"
+                    and _qualified(writer, owner_type) in {"StandardODATA." + entity for entity in SALES} else None)
     if navigation:
         declared = writer.edm_ends.get((_qualified(writer, navigation[0]), navigation[1]))
         if not declared:

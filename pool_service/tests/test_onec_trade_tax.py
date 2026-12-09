@@ -44,6 +44,7 @@ class TradeTaxTests(SimpleTestCase):
         self.enterContext(patch("pool_service.tests.test_onec_writes.xml_schema",
                                 side_effect=lambda: xml_schema({CUSTOMER_STOCK_ROW: CUSTOMER_STOCK})))
         self.fresh = FreshEndpoint()
+        self.fresh.enable_retail_prices()
         self.item = self.fresh.seed(ITEMS, Артикул="SYNTH-01", Code="01", IsFolder=False)
         self.stock = self.fresh.seed("Catalog_СтруктурныеЕдиницы", Description="Тестовый склад")
         self.rates = {}
@@ -62,6 +63,8 @@ class TradeTaxTests(SimpleTestCase):
 
     def compile(self, args=None):
         intent = document_intent(args or self.args)
+        # VAT matrix deliberately exercises both supported price-type modes.
+        self.fresh.objects["Catalog_ВидыЦен"][0]["ЦенаВключаетНДС"] = intent.get("tax", {}).get("price_includes_vat", True)
         return document_payload(self.writer, entity_for(self.writer, intent["document_type"]), intent, str(uuid4()), datetime(2026, 12, 1, tzinfo=timezone.utc))
 
     def test_four_documents_two_price_modes_and_different_seller_tax(self):

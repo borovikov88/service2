@@ -31,6 +31,8 @@ WAREHOUSE = "Document_ПеремещениеЗапасов"
 LOCATIONS = "Catalog_СтруктурныеЕдиницы"
 VAT_RATES = "Catalog_СтавкиНДС"
 CURRENCY = "Catalog_Валюты"
+RETAIL_TYPES = "Catalog_ВидыЦен"
+RETAIL_PRICES = "InformationRegister_ЦеныНоменклатуры"
 TRADE_INPUT = {"currency": "RUB", "tax": {"price_includes_vat": True, "default_rate": "Без НДС"}}
 ORDER_STOCK_ROW = ORDER + "_Запасы_RowType"
 BASE = "https://fresh.example/db/odata/standard.odata/"
@@ -44,14 +46,21 @@ SCHEMA = {
     UNITS: CAT, ORG: {**CAT, "ИНН": S, "КПП": S, "НДСВключатьВСтоимость": B},
     SUPPLIER: {**CAT, "ВестиРасчетыПоДоговорам": B},
     VAT_RATES: {**CAT, "Ставка": N, "Расчетная": B, "НеОблагается": B, "ВидСтавкиНДС": S}, CURRENCY: {**CAT, "Code": S},
+    RETAIL_TYPES: {**CAT, "ТипВидаЦен": S, "ВалютаЦены_Key": G, "ЦенаВключаетНДС": B,
+                   "Недействителен": B, "РассчитыватьАвтоматически": B, "НесколькоВалютДляЦен": B},
+    RETAIL_PRICES: {"Period": D, "Номенклатура_Key": G, "ВидЦен_Key": G, "Характеристика_Key": G,
+                    "ЕдиницаИзмерения": S, "ЕдиницаИзмерения_Type": S, "ВалютаЦены_Key": G,
+                    "Цена": N, "Актуальность": B},
     ORDER: {**DOC, "Контрагент_Key": G, "НомерВходящегоДокумента": S, "ДатаВходящегоДокумента": D,
             "Запасы": f"Collection(StandardODATA.{ORDER_STOCK_ROW})", "СуммаДокумента": N, "СуммаВключаетНДС": B, "НДСВключатьВСтоимость": B, "НалогообложениеНДС": S,
-            "ВидОперации": S, "ВалютаДокумента_Key": G, "Курс": N, "Кратность": "Edm.Int64", "Договор_Key": G, "СостояниеЗаказа_Key": G},
+            "ВидОперации": S, "ВалютаДокумента_Key": G, "ВидЦен_Key": G, "Курс": N, "Кратность": "Edm.Int64", "Договор_Key": G, "СостояниеЗаказа_Key": G},
     WAREHOUSE: {**DOC, "СтруктурнаяЕдиница_Key": G, "СтруктурнаяЕдиницаПолучатель_Key": G, "Запасы": "Collection(StandardODATA.Rows)"}, LOCATIONS: CAT,
     SUPPLIER_ITEMS: {**CAT, "IsFolder": B, "Артикул": S, "ВладелецНоменклатуры_Key": G, "КоличествоБазовойЕдиницыИзмерения": N, "Характеристика_Key": G, "Номенклатура_Key": G, "Недействителен": B},
 }
 LINE = {"LineNumber": "Edm.Int64", "Номенклатура_Key": G, "Количество": N, "Цена": N, "Сумма": N,
-        "Всего": N, "ЕдиницаИзмерения": S, "ЕдиницаИзмерения_Type": S}
+        "Всего": N, "ЕдиницаИзмерения": S, "ЕдиницаИзмерения_Type": S,
+        "ПроцентСкидкиНаценки": N, "СуммаСкидкиНаценки": N,
+        "ПроцентАвтоматическойСкидки": N, "СуммаАвтоматическойСкидки": N}
 
 
 def xml_schema(extra_row_types=None):
@@ -95,6 +104,19 @@ class FreshEndpoint:
         self.currency = self.seed(CURRENCY, Code="643", Description="Рубль")
         self.no_vat = self.seed(VAT_RATES, Description="Без НДС", Ставка="0", Расчетная=False, НеОблагается=True, ВидСтавкиНДС="БезНДС")
 
+    def enable_retail_prices(self):
+        self.retail = self.seed(RETAIL_TYPES, Description="Розничная цена", ТипВидаЦен="Статический",
+            ВалютаЦены_Key=self.currency, ЦенаВключаетНДС=True, Недействителен=False,
+            РассчитыватьАвтоматически=False, НесколькоВалютДляЦен=False)
+        for item in self.objects[ITEMS]:
+            self.seed_retail_price(item)
+
+    def seed_retail_price(self, item):
+        return self.seed(RETAIL_PRICES, Period="2020-01-01T00:00:00", Номенклатура_Key=item["Ref_Key"],
+            ВидЦен_Key=self.retail, Характеристика_Key="00000000-0000-0000-0000-000000000000",
+            ЕдиницаИзмерения=item["ЕдиницаИзмерения_Key"], ЕдиницаИзмерения_Type="StandardODATA." + UNITS,
+            ВалютаЦены_Key=self.currency, Цена="61", Актуальность=True)
+
     def seed(self, entity, **data):
         if entity == ITEMS:
             data = {"ТипНоменклатуры": "Запас", "ВидСтавкиНДС": "Общая", "ЕдиницаИзмерения_Key": self.unit,
@@ -102,6 +124,8 @@ class FreshEndpoint:
                     "СчетУчетаЗатрат_Key": "00000000-0000-0000-0000-000000000090", **data}
         obj = {"Ref_Key": str(uuid4()), "DeletionMark": False, **({"Description": "Пример"} if entity.startswith("Catalog_") else {}), **data}
         self.objects[entity].append(obj)
+        if entity == ITEMS and hasattr(self, "retail"):
+            self.seed_retail_price(obj)
         return obj["Ref_Key"]
 
     def open(self, req, timeout):
@@ -142,6 +166,8 @@ class FreshEndpoint:
             for field, literal in re.findall(r"(\w+) eq (true|false|[0-9]+(?:\.[0-9]+)?)(?: |$)", where):
                 value = {"true": True, "false": False}.get(literal, literal)
                 rows = [r for r in rows if (r.get(field) is value if type(value) is bool else Decimal(str(r.get(field, -1))) == Decimal(value))]
+            if qs.get("$orderby") == ["Period desc"]:
+                rows = sorted(rows, key=lambda row: row["Period"], reverse=True)
             return Response(json.dumps({"value": rows[:int(qs["$top"][0])]}).encode())
         assert method == "POST"
         body = json.loads(req.data)

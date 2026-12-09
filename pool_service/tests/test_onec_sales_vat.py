@@ -52,6 +52,7 @@ class ExplicitSalesVatMcpTests(TestCase):
                         "ВидДоговора": S, "ДатаДоговора": D, "СрокДействия": D},
         }))
         chat_tests.ChatIdentityTests.setUp(self)
+        self.fresh.enable_retail_prices()
         self.enterContext(patch("pool_service.tests.test_onec_writes.xml_schema", side_effect=sales_schema))
         for rate in (5, 22):
             self.fresh.seed(VAT_RATES, Description=str(rate) + "%", Ставка=str(rate), Расчетная=False,
