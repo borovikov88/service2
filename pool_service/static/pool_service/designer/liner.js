@@ -196,13 +196,13 @@ const PoolLiner=(()=>{
     }
     return surfaces.sort((a,b)=>a.step-b.step);
   }
-  function outsideCorners(m){
-    const rim=m.q.per;
-    let stair=0,levels=0,vertical=0;
+  function exteriorEdges(m){
+    const edges=[];
     const vertices=new Map(),wallTurns=new Map(),smoothTreads=new Map();
     const turn=(u,v)=>Math.atan2(u[0]*v[1]-u[1]*v[0],u[0]*v[0]+u[1]*v[1]);
     const vec=(a,b)=>[b[0]-a[0],b[1]-a[1]];
     m.edges.forEach((e,i)=>{
+      edges.push({kind:'rim',points:Array.from({length:e.n+1},(_,j)=>e.at(j/e.n)),length:e.len});
       const before=m.edges[(i+m.edges.length-1)%m.edges.length];
       wallTurns.set(key(e.a),m.winding*turn(before.dir(1),e.dir(0)));
     });
@@ -217,7 +217,7 @@ const PoolLiner=(()=>{
     }
     for(const f of m.vertical){
       const len=Math.hypot(C.dist(f.a,f.b),f.hi[1]-f.hi[0]);
-      if(f.kind==='stairSide')stair+=len;else if(f.kind!=='wall')levels+=len;
+      if(f.kind!=='wall')edges.push({kind:f.kind==='stairSide'?'stair':'levels',points:[f.a,f.b],length:len});
       add(f.b,'incoming',f);add(f.a,'outgoing',f);
     }
     for(const [k,{incoming,outgoing}] of vertices){
@@ -235,11 +235,30 @@ const PoolLiner=(()=>{
         }
         intervals.push([low,high]);
       }
-      let end=-Infinity;
+      let end=-Infinity,vertical=0;
       for(const [a,b] of intervals.sort((x,y)=>x[0]-y[0])){vertical+=Math.max(0,b-Math.max(a,end));end=Math.max(end,b)}
+      if(vertical>0)edges.push({kind:'vertical',points:[incoming[0].b],length:vertical});
     }
-    const total=rim+stair+levels+vertical;
-    return {rim,stair,levels,vertical,total,sticks:Math.ceil(Number(total.toFixed(7))/2)};
+    return edges;
+  }
+  function profiles(m){
+    const edges=exteriorEdges(m),angle={rim:0,stair:0,levels:0,vertical:0};
+    for(const edge of edges)angle[edge.kind]+=edge.length;
+    angle.total=angle.rim+angle.stair+angle.levels+angle.vertical;
+    angle.sticks=Math.ceil(Number(angle.total.toFixed(7))/2);
+    const sloped=p=>p.kind==='floor'&&!p.tread&&Math.abs(p.v.b)>1e-9;
+    const strip={hasSlope:m.inner.some(sloped),total:0};
+    if(strip.hasSlope)G.walkBoundaries(m.inner,(p,n,a,b)=>{
+      if(!sloped(p))return;
+      const length=C.dist(a,b);
+      // Interiors lie to the left of the oriented edge. Its outward normal must
+      // point towards shallower water; the lower end and side walls get no strip.
+      if((b[1]-a[1])*p.v.b>=0||Math.abs(b[0]-a[0])>1e-7*length)return;
+      if(n&&(Math.abs(n.v.b-p.v.b)<1e-9||[a,b].some(q=>Math.abs(G.z(p.v,q)-G.z(n.v,q))>eps)))return;
+      edges.push({kind:'strip',points:[a,b],length});
+      strip.total+=length;
+    });
+    return {angle,strip,profileEdges:edges,profileLength:angle.total+strip.total};
   }
   function calculate(m){
     const s=m.s,width=Number(s.linerWidth),gripWidth=Number(s.linerGripWidth),wall=wallDevelopment(m);
@@ -257,7 +276,7 @@ const PoolLiner=(()=>{
       if(!groups.has(name))groups.set(name,[]);groups.get(name).push(f);
     }
     for(const [name,faces] of groups)for(const path of chains(faces))base.push(uprightSurface(path,name));
-    return {direction,wallHeight:wall.maxHeight,base:stock(base,width,s.linerRollLength,'О'),grip:stock(grip,gripWidth,s.linerGripLength,'П'),angle:outsideCorners(m)};
+    return {direction,wallHeight:wall.maxHeight,base:stock(base,width,s.linerRollLength,'О'),grip:stock(grip,gripWidth,s.linerGripLength,'П'),...profiles(m)};
   }
   function of(m){
     if(m.s.liningMaterial!=='film')return null;

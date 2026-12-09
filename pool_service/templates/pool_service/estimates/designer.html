@@ -1,6 +1,6 @@
 {% load static %}<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#153d42">
-<title>Конструктор бассейна · Аквалайн</title><link rel="stylesheet" href="{% static 'pool_service/designer/style.css' %}?v=aa734bd97926"></head>
+<title>Конструктор бассейна · Аквалайн</title><link rel="stylesheet" href="{% static 'pool_service/designer/style.css' %}?v=2f425d5ed438"></head>
 <body data-draft-scope="{{ request.user.pk }}.{{ organization.pk }}" data-projects-url="{% url 'pool_designer_projects' %}?organization={{ organization.pk }}">
 <form id="estimate-transfer" method="post" target="_blank" rel="noopener" action="{% url 'pool_estimate_page' %}?organization={{ organization.pk }}" hidden>{% csrf_token %}<input name="takeoff" type="hidden"></form>
 <header class="mast">
@@ -33,6 +33,7 @@
           <form id="edge-pop" class="edge-pop" hidden></form>
         </div>
         <div id="liner-panel" class="liner-panel" hidden></div>
+        <div id="profile-tools" class="profile-tools" hidden><label class="check"><input type="checkbox" id="show-profiles" checked> Профили ПВХ на плане</label><div class="profile-legend" id="profile-legend"></div></div>
         <div id="fitting-legend" class="fitting-legend"></div>
         <div class="drawing-tools" id="section-tools">
           <label for="cut"><span id="cut-title">А–А по ширине</span><output id="cut-value" for="cut"></output></label><input id="cut" type="range" min="0.1" max="99.9" step="0.1" value="50">
@@ -46,10 +47,11 @@
           <div><span>Вода в чаше</span><strong><b id="q-water">—</b> <small>м³</small></strong></div>
           <div><span>Бетон всего</span><strong><b id="q-total">—</b> <small>м³</small></strong></div>
           <div><span>Отделка чаши</span><strong><b id="q-finish">—</b> <small>м²</small></strong></div>
-          <div><span>Жёлоб по оси</span><strong><b id="q-length">—</b> <small>м</small></strong></div>
+          <div id="gutter-metric"><span>Жёлоб по оси</span><strong><b id="q-length">—</b> <small>м</small></strong></div>
         </div>
+        <div id="profile-metric" class="profile-metric" aria-live="polite" hidden><strong>Профиль ПВХ · <span id="q-profile"></span></strong><span id="q-profile-parts"></span></div>
         <p id="export-tip" class="method" role="status" hidden></p>
-        <details id="breakdown"><summary>Расшифровка расчёта</summary><div id="quant-table"></div><p class="method">Толщина плиты измеряется вертикально. Стены чаши стоят на плите. Монолитные ступени заполнены до дна. Жёлоб использует наружную грань стены чаши. Объёмы рассчитаны по геометрии, до припусков на заказ.</p></details>
+        <details id="breakdown"><summary>Расшифровка расчёта</summary><div id="quant-table"></div><p class="method">Толщина плиты измеряется вертикально. Стены чаши стоят на плите. Монолитные ступени заполнены до дна. <span id="gutter-method">Жёлоб использует наружную грань стены чаши. </span>Объёмы рассчитаны по геометрии, до припусков на заказ.</p></details>
       </section>
     </div>
   </div>
@@ -93,15 +95,15 @@
 <script defer src="{% static 'pool_service/designer/contour.js' %}?v=8edbe5f4d591"></script>
 <script defer src="{% static 'pool_service/designer/anchors.js' %}?v=7a2be909e720"></script>
 <script defer src="{% static 'pool_service/designer/fittings.js' %}?v=a0717a592e0f"></script>
-<script defer src="{% static 'pool_service/designer/geometry.js' %}?v=c44905e85296"></script>
+<script defer src="{% static 'pool_service/designer/geometry.js' %}?v=e5688a49504b"></script>
 <script defer src="{% static 'pool_service/designer/mesh.js' %}?v=2d7bd13acfb6"></script>
 <script defer src="{% static 'pool_service/designer/draw.js' %}?v=3fb6424a0bb3"></script>
 <script defer src="{% static 'pool_service/designer/orbit.js' %}?v=cfbe62165d7a"></script>
-<script defer src="{% static 'pool_service/designer/editor.js' %}?v=d57e461bd833"></script>
+<script defer src="{% static 'pool_service/designer/editor.js' %}?v=efaafc45e6ae"></script>
 <script defer src="{% static 'pool_service/designer/equipment-ui.js' %}?v=a5cb9e0cbfb1"></script>
-<script defer src="{% static 'pool_service/designer/liner.js' %}?v=d7257dc127dc"></script>
-<script defer src="{% static 'pool_service/designer/liner-ui.js' %}?v=c8264b25d5a5"></script>
-<script defer src="{% static 'pool_service/designer/takeoff.js' %}?v=989a9d0f6f56"></script>
+<script defer src="{% static 'pool_service/designer/liner.js' %}?v=78f83edd6cd2"></script>
+<script defer src="{% static 'pool_service/designer/liner-ui.js' %}?v=cf65b4539080"></script>
+<script defer src="{% static 'pool_service/designer/takeoff.js' %}?v=56eb772bcffb"></script>
 <script defer src="{% static 'pool_service/designer/projects.js' %}?v=a30a53742380"></script>
-<script defer src="{% static 'pool_service/designer/app.js' %}?v=8c6aac8b9db7"></script>
+<script defer src="{% static 'pool_service/designer/app.js' %}?v=4bf4ad71a961"></script>
 </body></html>

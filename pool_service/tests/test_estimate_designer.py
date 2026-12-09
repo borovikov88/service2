@@ -31,6 +31,15 @@ def rows(snap, tier='economy'):
     return [r for b in snap['variants'][tier]['blocks'] if b['id'] == 'embedded' for r in b['rows'] if not r['excluded']]
 
 
+def liner_takeoff():
+    return {**takeoff(), 'format': estimate_designer.LINER_FORMAT, 'liner': {
+        'direction': 'vertical',
+        'base': dict(width='1.8', roll_length=25, rolls=2, linear='27.456', area='49.4208', net=39),
+        'grip': dict(width='1.65', roll_length=25, rolls=1, linear='1.752', area='2.8908', net='1.8125'),
+        'angle': dict(rim=18, stair='4.25', levels=2, vertical='.5', total='24.75', sticks=13),
+    }}
+
+
 class DesignerModelTests(SimpleTestCase):
     def test_exact_metrics_and_imported_rows_survive_normal_actions(self):
         for kind in ('overflow', 'skimmer'):
@@ -97,21 +106,21 @@ class DesignerModelTests(SimpleTestCase):
             self.assertNotIn('Прямоугольный бетонный',html)
 
     def test_liner_cut_keeps_both_materials_and_measured_edges_on_recalculation(self):
-        data = takeoff()
-        data['format'] = estimate_designer.LINER_FORMAT
-        data['liner'] = {
-            'direction': 'vertical',
-            'base': dict(width='1.8', roll_length=25, rolls=2, linear='27.456', area='49.4208', net=39),
-            'grip': dict(width='1.65', roll_length=25, rolls=1, linear='1.752', area='2.8908', net='1.8125'),
-            'angle': dict(rim=18, stair='4.25', levels=2, vertical='.5', total='24.75', sticks=13),
-        }
+        data = liner_takeoff()
+        legacy = estimate_designer.normalize(data)
+        self.assertNotIn('strip_length', legacy['liner'])
+        self.assertNotIn('liner_strip_length', estimate_designer.metrics(legacy))
+        data['liner']['strip_length'] = '7.1234567'
         snap = pool_estimates.generate({**INPUTS, 'finish':'film', 'designer_takeoff':data})
         for result in (snap, pool_estimates.evaluate(snap), pool_estimates.recalculate(snap, INPUTS)):
             for tier in result['variants'].values():
                 rows_by_id = {r['id']:r for b in tier['blocks'] for r in b['rows']}
                 for key, quantity in [('finish_material','49.4208'),('finish_grip','2.8908'),
-                                      ('finish_geotextile','45'),('finish_work','39'),('liner_corner_2m','13')]:
+                                      ('finish_geotextile','45'),('finish_work','39'),('liner_corner_2m','13'),
+                                      ('finish_fixing_strip','7.1234567')]:
                     self.assertEqual(Decimal(rows_by_id[key]['quantity']), Decimal(quantity))
+                self.assertEqual(rows_by_id['finish_fixing_strip']['unit'], 'пог. м')
+                self.assertIsNone(rows_by_id['finish_fixing_strip']['price'])
                 self.assertIn('24.75', rows_by_id['liner_corner_2m']['construction_quantity_note'])
         from pool_service.services import estimate_catalog
         from .test_estimate_liner import film, stock
@@ -147,6 +156,49 @@ class DesignerModelTests(SimpleTestCase):
         bad['liner']['base']['area'] = 999
         with self.assertRaises(pool_estimates.EstimateInputError):
             estimate_designer.normalize(bad)
+        for value in (None, True, '-0.1', 'NaN'):
+            with self.subTest(strip_length=value), self.assertRaises(pool_estimates.EstimateInputError):
+                estimate_designer.normalize({**data, 'liner': {**data['liner'], 'strip_length': value}})
+
+    def test_fixing_strip_catalogue_prices_and_automatic_quantities_have_matching_units(self):
+        from .test_estimate_catalog import feed, offer
+        from pool_service.services import estimate_catalog
+        def strip(s):
+            return next(r for b in s['variants']['economy']['blocks'] for r in b['rows'] if r['basis']=='liner_strip_length')
+
+        data = liner_takeoff()
+        data['liner']['strip_length'] = 4
+        snap = pool_estimates.generate({**INPUTS, 'finish':'film', 'designer_takeoff':data})
+        row = strip(snap)
+        name = 'Крепёжная полоса ПВХ 2 м'
+        unit = '<param name="Единица цены">{}</param></offer>'
+        catalogue = estimate_catalog.parse_catalog(feed(offer(71,name,'900').replace('</offer>',unit.format('шт.')),
+                                                       offer(72,name,'450').replace('</offer>',unit.format('пог. м')),
+                                                       offer(73,name,'900')))
+        for pid in ('71','73'):
+            with self.assertRaisesMessage(pool_estimates.EstimateInputError, 'Единица цены'):
+                estimate_catalog.apply_product(row,catalogue['products'][pid],catalogue)
+        estimate_catalog.apply_product(row,catalogue['products']['72'],catalogue)
+        row['quantity']='90'
+        checked=strip(pool_estimates.evaluate(snap))
+        self.assertEqual(Decimal(checked['quantity'])*Decimal(checked['price']),1800)
+        catalogue['products']['72']['strip_sale_unit']='piece'
+        refreshed, updated, skipped=estimate_catalog.refresh_prices(snap,catalogue,'economy')
+        self.assertEqual((updated,skipped),(0,1))
+        self.assertIn('Прежняя цена сохранена',strip(refreshed)['catalog_review_note'])
+        row['unit']='шт.'
+        with self.assertRaisesMessage(pool_estimates.EstimateInputError,'погонных метрах'):
+            pool_estimates.evaluate(snap)
+        row.update(auto_quantity=False,quantity='1.5')
+        for alias in ('штука','отрезок','шт.'):
+            row['unit']=alias
+            with self.subTest(unit=alias), self.assertRaisesMessage(pool_estimates.EstimateInputError,'целое количество'):
+                pool_estimates.evaluate(snap)
+        row.update(unit='отрезок',quantity='2')
+        estimate_catalog.apply_product(row,catalogue['products']['71'],catalogue)
+        checked=strip(pool_estimates.recalculate(snap, INPUTS))
+        self.assertEqual(checked['unit'],'шт.')
+        self.assertEqual(Decimal(checked['quantity'])*Decimal(checked['price']),1800)
 
     def test_invalid_or_unrelated_data_rejected(self):
         for mut in [lambda d:d.update(format='legacy'), lambda d:d['geometry'].update(volume='NaN'),

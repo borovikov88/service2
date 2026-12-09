@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {createContext, runInContext} from 'node:vm';
 import {setExcluded, emptyRow, automaticQuantity, quantityRequired} from '../static/pool_service/estimates/state.js';
 import {availabilityStatus} from '../static/pool_service/estimates/availability.js';
 import {renderCatalogCard} from '../static/pool_service/estimates/catalog-card.js';
@@ -227,8 +230,56 @@ test('compact catalogue preserves material units and code without allowing an un
 
 test('automatic edits retain the measured sheets and all external corner profiles', () => {
   const snapshot = {inputs:{designer_takeoff:{liner:{
-    base:{area:'49.4208'}, grip:{area:'2.8908'}, angle:{sticks:13}
+    base:{area:'49.4208'}, grip:{area:'2.8908'}, angle:{sticks:13}, strip_length:'7.1234567'
   }}}, geometry:{perimeter:18}};
-  assert.deepEqual(['liner_cut_area','liner_grip_area','liner_corner'].map(
-    basis => automaticQuantity(snapshot,'economy',{basis})), ['49.4208','2.8908','13']);
+  assert.deepEqual(['liner_cut_area','liner_grip_area','liner_corner','liner_strip_length'].map(
+    basis => automaticQuantity(snapshot,'economy',{basis,unit:'пог. м'})), ['49.4208','2.8908','13','7.1234567']);
+  assert.equal(automaticQuantity(snapshot,'economy',{basis:'liner_strip_length',unit:'шт.'}),null);
+});
+
+test('PVC profiles follow the exposed interior and separate slope strips from convex steps', () => {
+  const root = new URL('../static/pool_service/designer/', import.meta.url);
+  const require = createRequire(root.href);
+  const context = createContext({ClipperLib:require('./vendor/clipper-lib.js')});
+  for (const name of ['state','contour','anchors','fittings','geometry','liner','takeoff']) {
+    runInContext(readFileSync(new URL(name+'.js',root), 'utf8'), context, {filename:name+'.js'});
+  }
+  const model = runInContext('s => PoolGeometry.build(PoolState.normalize(s))',context);
+  const cut = runInContext('PoolLiner.of',context);
+  const exportModel = runInContext('PoolTakeoff.make',context);
+  const takeoff = s => exportModel(model(s));
+  const pool = {L:7,W:3.5,d1:1,d2:2};
+  const slope = {...pool,floor:'slope'};
+  const near = (a,b) => assert.ok(Math.abs(a-b)<0.00001,`${a} vs ${b}`);
+  const flat = takeoff(pool).liner;
+  assert.equal(flat.angle.total,21);
+  assert.equal(flat.angle.sticks,11);
+  assert.equal(flat.strip_length,0);
+  const smooth = takeoff(slope).liner;
+  assert.equal(smooth.strip_length,3.5);
+  assert.equal(smooth.angle.total,21);
+  for(const [d1,d2,shallowX] of [[1,2,0],[2,1,7]]){
+    const c=cut(model({...slope,d1,d2})),strips=c.profileEdges.filter(e=>e.kind==='strip');
+    assert.ok(strips.length>0&&strips.every(e=>e.points.every(p=>p[0]===shallowX)));
+    near(c.profileEdges.reduce((s,e)=>s+e.length,0),24.5);
+  }
+  assert.equal(takeoff({...slope,d2:1}).liner.strip_length,0);
+  const stepped = takeoff({...pool,floor:'levels',split:3}).liner;
+  assert.equal(stepped.angle.levels,3.5);
+  assert.equal(stepped.angle.total,24.5);
+  assert.equal(stepped.strip_length,0);
+  const inletStair = {...slope,stair:'rect',stairW:1.5,stairAlong:1.75,steps:[{h:250,t:300}]};
+  near(takeoff(inletStair).liner.strip_length,2);
+  assert.ok(takeoff(inletStair).liner.angle.stair>0);
+  near(takeoff({...inletStair,d1:2,d2:1}).liner.strip_length,3.5);
+  const notch = takeoff({...pool,shape:'notch'}).liner;
+  assert.equal(notch.angle.vertical,1);
+  const raised=cut(model({...pool,shape:'notch'})).profileEdges.filter(e=>e.kind==='vertical');
+  assert.equal(raised.length,1);
+  near(raised[0].length,1);
+  near(takeoff({...pool,shape:'circle'}).liner.angle.rim,7*Math.PI);
+  const zoned = takeoff({...pool,zones:[{name:'Детская',points:[[0,0],[3,0],[3,3.5],[0,3.5]],depth:0.6,transition:'steps',n:2,run:300}]}).liner;
+  near(zoned.angle.levels,3*3.5);
+  assert.equal(zoned.strip_length,0);
+  assert.equal(takeoff({...slope,liningMaterial:'tile'}).liner,null);
 });

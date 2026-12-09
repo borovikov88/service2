@@ -35,6 +35,16 @@ const PoolPlan=(()=>{
       node(g,'rect',{x:x-w/2,y:y-h/2,width:w,height:h,rx:4});
       node(g,'text',{x,y:y+4,'text-anchor':'middle'},label);
     }
+    const profiles=ui.showProfiles&&PoolLiner.of(m);
+    if(profiles){
+      const routes=node(layer,'g',{'class':'pvc-routes','pointer-events':'none','aria-hidden':'true'});
+      for(const edge of profiles.profileEdges){
+        if(edge.kind==='vertical')continue;
+        const points=edge.points.map(p);
+        if(edge.kind==='strip')vector(routes,points,{'class':'pvc-strip-halo'});
+        vector(routes,points,{'class':edge.kind==='strip'?'pvc-strip':'pvc-angle','data-pvc-edge':edge.kind,'data-metres':edge.length});
+      }
+    }
     if(m.ext?.sump){
       const u=m.ext.sump,center=p(u.center),b=G.bounds(u.r);
       obstacles.push({x:center[0],y:center[1],w:(b.x1-b.x0)*map.k,h:(b.y1-b.y0)*map.k});
@@ -75,6 +85,11 @@ const PoolPlan=(()=>{
       if(hs.length>2){const closed=[...outline,...PoolAnchors.segment(m,hs.at(-1),hs[0]).slice(1)];node(group,'polygon',{points:closed.map(p).map(v=>v.join(',')).join(' '),fill:'#966bb738','pointer-events':'none'})}
       vector(group,outline.map(p),{stroke:'#785392','stroke-width':2,'pointer-events':'none'});
       hs.forEach((v,i)=>{const [x,y]=p(v.p);node(layer,'circle',{cx:x,cy:y,r:i?4:6,fill:'#fff',stroke:'#785392','stroke-width':2,'data-draft':i})});
+    }
+    if(profiles)for(const edge of profiles.profileEdges.filter(e=>e.kind==='vertical')){
+      const xy=p(edge.points[0]),[x,y]=xy;
+      node(layer,'circle',{cx:x,cy:y,r:6.5,'class':'pvc-vertical','pointer-events':'none','data-pvc-edge':'vertical','data-metres':edge.length});
+      badge(xy,[0,-1],'↕ '+PoolDraw.fmt(edge.length,3)+' м',{'pointer-events':'none'},'pvc-height');
     }
   }
   return {overlay,node,vector,innerPoint};

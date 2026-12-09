@@ -26,7 +26,7 @@
   }
   let state=demo?loadProject(POOL_EXAMPLE):P.normalize(P.defaults),model=null,mesh=null,valid=false,view=query.get('view')==='liner'?'liner':'plan',axis='x',timer=null,xyText='',lastMesh=null,geoMap=null,editor=null,equipment=null;
   el('open-example').hidden=demo;
-  let ui={xCut:50,yCut:50,edit:false},notice='';
+  let ui={xCut:50,yCut:50,edit:false,showProfiles:true},notice='';
   const past=[],future=[];
   const newRef=()=>({id:crypto.randomUUID(),revision:0});
   let ref=newRef(),baseline=null,current=null,ready=false,restoring=false,rawChanged=false,activeGroup=null,lastGroup=null;
@@ -73,7 +73,7 @@
         row(field('wall','Стены','мм')+field('slab','Плита дна','мм'))+show('free-block',field('free','Борт над водой','мм'))),
       group('floor','Профиль дна',select('floor','Тип дна')+'<div class="fields"><div id="depth-one">'+field('d1','Глубина')+'</div><div id="depth-two">'+field('d2','Справа')+'</div></div>'+show('split-block',field('split','Граница от левого края'))+'<p class="help">Отсчёт глубин от уровня воды. Направление профиля — слева направо на плане.</p>'),
       group('zones','Зоны глубины','<div id="zone-list"></div><button type="button" class="light" id="new-zone">Обвести зону на плане</button><p class="help">У каждой зоны своя глубина. На границе можно сделать уступ или несколько ступеней.</p>'),
-      group('channel','Переливной жёлоб',show('channel-active','<svg id="profile" class="profile" role="img" aria-label="Сечение переливного жёлоба"></svg><button type="button" class="light" id="open-profile">Открыть профиль жёлоба</button><p class="help">Жёлоб проходит по наружному контуру стены чаши.</p>')+'<p class="help" id="channel-off">Жёлоб доступен при переливном водообмене.</p>'),
+      group('channel','Переливной жёлоб','<svg id="profile" class="profile" role="img" aria-label="Сечение переливного жёлоба"></svg><button type="button" class="light" id="open-profile">Открыть профиль жёлоба</button><p class="help">Жёлоб проходит по наружному контуру стены чаши.</p>'),
       group('stair','Римская лестница',select('stair','Форма лестницы')+show('stair-block',row(select('side','Привязка')+field('stairAlong','До оси от начала борта'))+show('stair-width',field('stairW','Ширина марша'))+'<div id="steps"></div><p class="help">Ступени идут от воды вниз. Первая высота задаёт заглубление верхней проступи. Для круглых ступеней проступь измеряется по радиусу.</p>')),
       group('pit','Техническое помещение',select('room','Техническое помещение')+show('pit-block',select('roomSide','Сторона примыкания')+
         show('room-edge-block','<label class="field">Стена на плане<select data-key="roomEdge" id="room-edges"></select></label>')+field('roomAlong','От начала стены до помещения')+
@@ -99,7 +99,8 @@
     const s=state;
     visible('size-block',s.shape!=='custom');visible('size-w',s.shape!=='circle');visible('custom-block',s.shape==='custom');visible('notch-block',s.shape==='notch');visible('free-block',s.type==='skimmer');firstLabel('size-l',s.shape==='circle'?'Диаметр':'Длина');
     visible('depth-two',s.floor!=='flat');visible('split-block',s.floor==='levels');firstLabel('depth-one',s.floor==='flat'?'Глубина':'Слева');
-    visible('channel-active',s.type==='overflow');visible('channel-off',s.type!=='overflow');
+    visible('group-channel',s.type==='overflow');
+    visible('gutter-metric',s.type==='overflow');visible('gutter-method',s.type==='overflow');
     visible('stair-block',s.stair!=='none');visible('stair-width',s.stair==='rect');visible('pit-block',s.room==='attached');visible('room-edge-block',s.roomSide==='edge');
     visible('legacy-block',s.pit!=='none');el('legacy-label').textContent=P.choices.pit[s.pit];
     visible('sump-config',s.sump==='on');visible('hatch-config',P.parse(s.roomRoof)>0);visible('hatch-size',s.hatch==='on');equipment.conditions(s);
@@ -110,7 +111,7 @@
     el('project-client').textContent=s.client?'Клиент · '+s.client:'';
     el('summary-bowl').textContent=c.shape[s.shape]+' · '+fmt(m.b.x1-m.b.x0)+' × '+fmt(m.b.y1-m.b.y0)+' м';
     el('summary-floor').textContent=c.floor[s.floor]+' · '+fmt(s.d1)+(s.floor==='flat'?'':' / '+fmt(s.d2))+' м';
-    el('summary-channel').textContent=m.g?fmt(s.gW)+' × '+fmt(s.gD)+' мм · '+c.gIncline[s.gIncline].toLowerCase():'Скиммерная чаша';
+    el('summary-channel').textContent=m.g?fmt(s.gW)+' × '+fmt(s.gD)+' мм · '+c.gIncline[s.gIncline].toLowerCase():'';
     el('summary-stair').textContent=s.stair==='none'?'Без лестницы':c.stair[s.stair]+' · '+s.steps.length+' ступ.';
     el('summary-zones').textContent=m.zones.length?m.zones.map(z=>z.name+' '+fmt(z.depth)+' м').join(' · '):'Основной профиль по всей чаше';
     el('summary-pit').textContent=m.ext?.attached?c.roomSide[s.roomSide]+' · '+fmt(s.roomL)+' × '+fmt(s.roomW)+' м':s.pit!=='none'?c.pit[s.pit]:'Без помещения';
@@ -134,12 +135,21 @@
   const quantityTable=items=>'<table><thead><tr><th>Позиция</th><th>Количество</th></tr></thead><tbody>'+items.map(([name,u,v])=>'<tr'+(name==='Бетон всего'||name==='Отделка чаши всего'?' class="quantity-total"':'')+'><td>'+esc(name)+'</td><td>'+fmt(v,3)+' '+u+'</td></tr>').join('')+'</tbody></table>';
   function quantities(){
     for(const [id,k] of [['q-water','water'],['q-total','total'],['q-finish','finish'],['q-length','gLength']])el(id).textContent=fmt(model.q[k]);
+    const cut=PoolLiner.of(model);
+    visible('profile-metric',Boolean(cut));
+    if(cut){
+      el('q-profile').textContent=fmt(cut.profileLength,3)+' пог. м';
+      el('q-profile-parts').textContent='Наружный уголок '+fmt(cut.angle.total,3)+' м · крепёжная полоса '+fmt(cut.strip.total,3)+' м';
+    }
     el('quant-table').innerHTML=quantityTable(rows(model));
   }
   function renderView(){
     if(!model)return;
     const film=model.s.liningMaterial==='film',tab=document.querySelector('[data-view="liner"]');
     tab.hidden=!film;if(!film&&view==='liner')view='plan';
+    const profilesOnPlan=film&&view==='plan';
+    visible('profile-tools',profilesOnPlan);
+    el('profile-legend').innerHTML=profilesOnPlan&&ui.showProfiles?PoolLinerUI.profileLegend(PoolLiner.of(model)):'';
     const isLiner=view==='liner';el('liner-panel').hidden=!isLiner;el('paper').hidden=isLiner;
     if(isLiner){
       el('plan-tools').hidden=el('edit-strip').hidden=el('fitting-legend').hidden=el('section-tools').hidden=el('orbit-tools').hidden=true;
@@ -281,6 +291,7 @@
   el('center-pit').onclick=()=>throughRoom(false);el('center-sump').onclick=()=>throughRoom(true);
   el('top-view').onclick=()=>orbit.top();el('bottom-view').onclick=()=>orbit.bottom();
   el('home-view').addEventListener('click',()=>orbit.reset());el('water').addEventListener('change',e=>orbit.setWater(e.target.checked));
+  el('show-profiles').addEventListener('change',e=>{ui.showProfiles=e.target.checked;renderView()});
   el('roof-layer').onchange=e=>{orbit.setRoof(e.target.checked);el('hatch-control').hidden=!model?.ext?.hatch||!e.target.checked};
   el('hatch-open').onchange=e=>orbit.setHatch(e.target.checked);
   function download(name,body,type){
@@ -355,7 +366,8 @@
       const tables=page.length<=28?quantityTable(page):'<div class="quantity-columns">'+quantityTable(page.slice(0,mid))+quantityTable(page.slice(mid))+'</div>';
       quantityPages.push('<div class="sheet quantity-sheet"><h1>'+safe+' · ведомость объёмов</h1>'+tables+'<p>'+(s.liningMaterial==='film'?'Расход плёнки учитывает раскрой. ':'')+'Толщина плиты измерена по вертикали. Глубины заданы от уровня воды.</p></div>');
     }
-    el('printout').innerHTML='<div class="sheet">'+project+desc+'<div class="print-grid"><div><h2>План чаши</h2><svg id="print-plan" class="drawing"></svg><div class="fitting-legend">'+PoolEquipmentPlan.legend(model)+'</div></div><div><h2>Разрез А–А</h2><svg id="print-x" class="drawing"></svg><h2>Разрез Б–Б</h2><svg id="print-y" class="drawing"></svg></div></div></div>'+detail+quantityPages.join('')+PoolLinerUI.print(model,safe);
+    const profileLegend=ui.showProfiles?PoolLinerUI.profileLegend(PoolLiner.of(model)):'';
+    el('printout').innerHTML='<div class="sheet">'+project+desc+'<div class="print-grid"><div><h2>План чаши</h2><svg id="print-plan" class="drawing"></svg><div class="profile-legend">'+profileLegend+'</div><div class="fitting-legend">'+PoolEquipmentPlan.legend(model)+'</div></div><div><h2>Разрез А–А</h2><svg id="print-x" class="drawing"></svg><h2>Разрез Б–Б</h2><svg id="print-y" class="drawing"></svg></div></div></div>'+detail+quantityPages.join('')+PoolLinerUI.print(model,safe);
     if(g)editor.drawProfile(el('print-profile'),s,g);
     for(const v of ['plan','x','y'])D.render(el('print-'+v),model,mesh,v,{...ui,edit:false},v==='plan'?{w:560,h:380}:{w:480,h:195});
   }

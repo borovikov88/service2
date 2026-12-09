@@ -6,7 +6,7 @@ import {capturePosition, restorePosition, installQuickVariants} from './viewport
 import {tableLinked, setTableLinked, applyLinkedRowChange, applyLinkedAdd, applyLinkedRowExcluded, applyLinkedTableExcluded} from './table-links.js?v=1';
 import {installHelp} from './help.js?v=6';
 import {displayNumber, money, indivisible, exactNumber, cleanNote, bindNumber, rawValue, installNumbers} from './numbers.js?v=3';
-import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, quantityRequired, moveRow} from './state.js?v=20';
+import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, stripUnit, quantityRequired, moveRow} from './state.js?v=22';
 
 const root = document.querySelector('#pool-estimator');
 const $ = selector => root.querySelector(selector);
@@ -250,7 +250,12 @@ function renderDesigner() {
       const layer=d.liner[key];
       if(Number(layer.linear)) rows.push([name,displayNumber(layer.linear)+' пог. м × '+displayNumber(layer.width)+' м · '+displayNumber(layer.area)+' м²']);
     }
-    rows.push(['Наружный уголок',displayNumber(d.liner.angle.total)+' м · '+d.liner.angle.sticks+' шт. по 2 м']);
+    const metres = value => Number(value).toLocaleString('ru-RU', {maximumFractionDigits:3})+' пог. м';
+    rows.push(['Наружный уголок ПВХ',metres(d.liner.angle.total)+' · '+d.liner.angle.sticks+' шт. по 2 м']);
+    if(d.liner.strip_length != null){
+      rows.push(['Плоская крепёжная полоса ПВХ',metres(d.liner.strip_length)]);
+      rows.push(['Профиль ПВХ всего',metres(Number(d.liner.angle.total)+Number(d.liner.strip_length))]);
+    }
   }
   const labels={light:'Подводный светильник',floorReturn:'Форсунка донная',wallReturn:'Форсунка стеновая',skimmer:'Скиммер',suction:'Стеновой водозабор',drain:'Донный слив',ladder:'Навесная лестница'};
   for(const f of d.fittings) rows.push([labels[f.kind]+(f.steps?' · ступеней '+f.steps:''), f.quantity+' шт.']);
@@ -585,6 +590,8 @@ root.addEventListener('click', event => {
     edit.elements.row_id.value = rowBeingEdited.id; edit.elements.block_id.value = block.id;
     for (const key of ['name', 'unit', 'brand', 'model', 'kind', 'quantity', 'price']) edit.elements.namedItem(key).value = rowBeingEdited[key] ?? '';
     for (const key of ['existing', 'auto_quantity']) edit.elements.namedItem(key).checked = rowBeingEdited[key];
+    edit.elements.unit.readOnly = rowBeingEdited.basis==='liner_strip_length' && rowBeingEdited.auto_quantity;
+    edit.dataset.stripUnit=stripUnit(rowBeingEdited.unit)||'';
     for (const key of ['flow', 'head', 'filter_flow', 'backwash_flow']) edit.elements.namedItem(key).value = rowBeingEdited.specs[key] ?? '';
     edit.elements.quantity.required = quantityRequired(rowBeingEdited);
     $('#pe-row-catalog').hidden = Boolean(el.dataset.edit);
@@ -626,8 +633,21 @@ $('#pe-row-catalog').addEventListener('click', () => {
 $('#pe-row-form').addEventListener('change', event => {
   if (!['auto_quantity', 'kind', 'unit'].includes(event.target.name)) return;
   const f = event.currentTarget;
+  let quantity=rawValue(f.elements.quantity);
+  if(rowBeingEdited.basis==='liner_strip_length'){
+    f.elements.unit.readOnly=f.elements.auto_quantity.checked;
+    if(f.elements.auto_quantity.checked)f.elements.unit.value='пог. м';
+    const unit=stripUnit(f.elements.unit.value)||'';
+    if(unit==='piece')f.elements.unit.value='шт.';
+    if(f.dataset.stripUnit!==unit){
+      quantity='';
+      bindNumber(f.elements.price,null,{money:true});
+    }
+    if(f.elements.auto_quantity.checked)quantity=automaticQuantity(snapshot,selected,{...rowBeingEdited,unit:f.elements.unit.value});
+    f.dataset.stripUnit=unit;
+  }
   $('#pe-filter-parent-label').hidden = !['filter_media','filter_gravel','filter_valve'].includes(f.elements.kind.value);
-  bindNumber(f.elements.quantity, rawValue(f.elements.quantity), {whole:indivisible(f.elements.unit.value)});
+  bindNumber(f.elements.quantity, quantity, {whole:indivisible(f.elements.unit.value)});
   f.elements.quantity.required = quantityRequired({...rowBeingEdited, kind:f.elements.kind.value,
     auto_quantity:f.elements.auto_quantity.checked});
 });
@@ -638,6 +658,10 @@ $('#pe-row-form').addEventListener('submit', event => {
   row.selection_locked = true;
   for (const key of ['name', 'unit', 'brand', 'model', 'kind', 'quantity']) row[key] = rawValue(f.elements.namedItem(key));
   row.price = rawValue(f.elements.price) || null;
+  if(row.basis==='liner_strip_length' && stripUnit(row.unit)!==stripUnit(rowBeingEdited.unit)){
+    row.catalog=null;
+    row.unit_price_manual=row.price!==null;
+  }
   if ((row.quantity !== rowBeingEdited.quantity || row.unit !== rowBeingEdited.unit) && indivisible(row.unit) && row.quantity !== '' && !Number.isInteger(Number(row.quantity))) {
     f.elements.quantity.setCustomValidity('Укажите целое количество для штучной позиции.'); f.elements.quantity.reportValidity(); return;
   }

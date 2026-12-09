@@ -5,7 +5,7 @@ FORMAT = 'aqualine.pool-takeoff/1'
 EDITABLE_FORMAT = 'aqualine.pool-takeoff/2'
 LINER_FORMAT = 'aqualine.pool-takeoff/3'
 EDITABLE_FORMATS = (EDITABLE_FORMAT, LINER_FORMAT)
-LINER_BASES = ('liner_cut_area', 'liner_grip_area')
+LINER_BASES = ('liner_cut_area', 'liner_grip_area', 'liner_strip_length')
 ROLE = {'skimmer': 'skimmer', 'wallReturn': 'inlet', 'drain': 'drain'}
 LABELS = {'floorReturn': 'Донная форсунка возврата', 'suction': 'Сакшн (стеновой водозабор)', 'ladder': 'Навесная лестница'}
 COMPONENTS = ('slab_concrete', 'wall_concrete', 'step_web', 'fill', 'stairs', 'pit', 'gutter_concrete', 'room_concrete')
@@ -109,7 +109,7 @@ def normalized_liner(cut, geometry):
     from .pool_estimates import EstimateInputError, number
 
     def fail():
-        raise EstimateInputError('Проверьте раскрой плёнки и длину уголка в ведомости конструктора.')
+        raise EstimateInputError('Проверьте раскрой плёнки и метраж профилей ПВХ в ведомости конструктора.')
 
     def measured(group, key):
         return number(group.get(key), 'Раскрой · '+key, minimum='0', maximum='1000000000', places=7)
@@ -143,6 +143,8 @@ def normalized_liner(cut, geometry):
         fail()
     result['angle'] = {k: format(v, 'f') for k, v in angle.items()}
     result['angle']['sticks'] = sticks
+    if 'strip_length' in cut:
+        result['strip_length'] = format(measured(cut, 'strip_length'), 'f')
     return result
 
 
@@ -162,7 +164,11 @@ def metrics(takeoff):
     g = takeoff['geometry']
     area = Decimal(g['finish_area'])
     cut = takeoff.get('liner')
-    liner = {k: cut[layer]['area'] for k, layer in zip(LINER_BASES, ('base', 'grip'))} if cut else {}
+    liner = {}
+    if cut:
+        liner.update(liner_cut_area=cut['base']['area'], liner_grip_area=cut['grip']['area'])
+        if 'strip_length' in cut:
+            liner['liner_strip_length'] = cut['strip_length']
     return {**g, **liner, 'required_flow': takeoff['hydraulics']['flow'],
             'finish_net': str(area.to_integral_value(rounding=ROUND_CEILING)),
             'finish_stock': str((area * Decimal('1.15')).to_integral_value(rounding=ROUND_CEILING))}
