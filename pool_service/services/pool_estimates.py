@@ -688,6 +688,9 @@ def normalize_snapshot(raw):
                 # must not round that saved quantity and silently change the charge.
                 quantity_places = None if (result.get("construction_version") and item["basis"] in construction.BASES or item["basis"] in designer.LINER_BASES) else 3
                 raw_quantity = row.get("quantity")
+                strip_piece = item['basis'] == 'liner_strip_length' and corner.strip_unit(item['unit']) == 'piece'
+                if strip_piece:
+                    item['unit'] = 'шт.'
                 if item['basis'] == 'liner_strip_length' and item['auto_quantity'] and not item['existing']:
                     if corner.strip_unit(item['unit']) != 'metre':
                         raise EstimateInputError('Автоматическое количество полосы задано в погонных метрах. Для отрезков укажите количество вручную.')
@@ -697,7 +700,7 @@ def normalize_snapshot(raw):
                         raise EstimateInputError('Автоматическое количество плёнки по раскрою задаётся в м².')
                     raw_quantity = result['inputs']['designer_takeoff']['liner'][item['cut_roll']['layer']]['area']
                 item["quantity"] = _optional(number(raw_quantity, "Количество", minimum="0", maximum="1000000", places=quantity_places, optional=item["kind"] in {"work", "filter_media", "filter_gravel", "filter_valve", *lighting.ROLES} or item["basis"] in {"concrete_total", "exchanger_quantity", "liner_corner", "contact_work", *technology.BASES, *construction.BASES, *plaster_systems.BASES}))
-                if boolean(row.get("quantity_edited", False)) and not item["auto_quantity"] and re.fullmatch(r"(?:шт\.?|компл\.?|комплект(?:а|ов)?|упак\.?|пара|пар)", item["unit"], re.IGNORECASE):
+                if strip_piece or (boolean(row.get("quantity_edited", False)) and not item["auto_quantity"] and re.fullmatch(r"(?:шт\.?|компл\.?|комплект(?:а|ов)?|упак\.?|пара|пар)", item["unit"], re.IGNORECASE)):
                     entered = number(row.get("quantity"), "Количество", maximum="1000000", optional=True, places=None)
                     if entered is not None and entered != entered.to_integral_value():
                         raise EstimateInputError("Укажите целое количество для штучной позиции.")

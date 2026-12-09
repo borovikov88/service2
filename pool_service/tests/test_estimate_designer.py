@@ -189,9 +189,15 @@ class DesignerModelTests(SimpleTestCase):
         row['unit']='шт.'
         with self.assertRaisesMessage(pool_estimates.EstimateInputError,'погонных метрах'):
             pool_estimates.evaluate(snap)
-        row.update(auto_quantity=False,quantity='2')
+        row.update(auto_quantity=False,quantity='1.5')
+        for alias in ('штука','отрезок','шт.'):
+            row['unit']=alias
+            with self.subTest(unit=alias), self.assertRaisesMessage(pool_estimates.EstimateInputError,'целое количество'):
+                pool_estimates.evaluate(snap)
+        row.update(unit='отрезок',quantity='2')
         estimate_catalog.apply_product(row,catalogue['products']['71'],catalogue)
         checked=strip(pool_estimates.recalculate(snap, INPUTS))
+        self.assertEqual(checked['unit'],'шт.')
         self.assertEqual(Decimal(checked['quantity'])*Decimal(checked['price']),1800)
 
     def test_invalid_or_unrelated_data_rejected(self):
