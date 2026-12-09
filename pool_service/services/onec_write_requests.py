@@ -2,6 +2,7 @@
 import json
 import re
 import uuid
+from copy import deepcopy
 from decimal import Decimal
 from datetime import timedelta
 
@@ -168,6 +169,50 @@ def _identity(row, entity, body):
         return {"invoice": body["НомерВходящегоДокумента"], "date": body["ДатаВходящегоДокумента"],
                 "org": guid(body["Организация_Key"]), "supplier": guid(body["Контрагент_Key"])}
     return {"contents": _intent_digest(_canonical_body(body, row.intent, matching_existing=True))}
+
+
+def _guard_legacy_sales_attempt(writer, row, entity, body):
+    """New retail defaults must not hide an old content fence from another request."""
+    from .onec_trade_tax import SALES, number
+    if entity not in SALES or _identity(row, entity, body).get("invoice"):
+        return
+    defaults = {"ПроцентСкидкиНаценки", "СуммаСкидкиНаценки", "ПроцентАвтоматическойСкидки",
+                "СуммаАвтоматическойСкидки", "СуммаСкидкиОплатыБонусом"}
+
+    def comparable(source, intent):
+        value = deepcopy(_canonical_body(source, intent, matching_existing=True))
+        if value.get("ВидЦен_Key") == body["ВидЦен_Key"]:
+            value.pop("ВидЦен_Key")
+        for line in value.get("Запасы", []):
+            for name in defaults & line.keys():
+                if number(line[name], name) == 0:
+                    line.pop(name)
+        return value
+
+    expected = comparable(body, row.intent)
+    candidates = list(OneCWriteFence.objects.filter(
+        request__organization_id=row.organization_id, request__user_id=row.user_id, request__kind="document",
+        request__document_snapshot__entity=entity,
+        request__document_snapshot__sales_pricing_version__isnull=True,
+        request__document_snapshot__body__Организация_Key=body["Организация_Key"],
+        request__document_snapshot__body__Контрагент_Key=body["Контрагент_Key"],
+        request__document_snapshot__body__СуммаДокумента=body["СуммаДокумента"],
+    ).exclude(request_id=row.pk).select_related("request").order_by("-reserved_at")[:21])
+    if len(candidates) > 20:
+        raise WriteError("Проверка прежних попыток продажи неполна. Сверьте исходные запросы перед новым документом.")
+    for fence in candidates:
+        previous = fence.request
+        old_body = previous.document_snapshot["body"]
+        # A local record for another Fresh connection or auxiliary fence is not a match.
+        if _fence_key(writer, entity, _identity(previous, entity, old_body)) != fence.pk:
+            continue
+        actual = comparable(old_body, previous.intent)
+        types = writer.entities[entity].field_types
+        if actual.keys() == expected.keys() and all(
+            _same_value(writer, types[name], actual[name], expected[name])
+            and _same_value(writer, types[name], expected[name], actual[name]) for name in expected
+        ):
+            raise WriteError("Найдена прежняя попытка этой продажи до обновления расчёта. Повторите исходный запрос в исходном чате и сверьте результат; второй документ не отправлен.")
 
 
 def _observed_author(remote):
@@ -530,6 +575,7 @@ def _run_one(row, writer, source, position, authenticated=None):
             snapshot = row.document_snapshot or {}
             verify_sales_prices(writer, entity, body,
                 snapshot.get("sales_price_source_digest") if snapshot.get("sales_pricing_version") == 1 else None)
+            _guard_legacy_sales_attempt(writer, row, entity, body)
         if direct_document and (row.document_snapshot or {}).get("trade_contract_source"):
             from .onec_trade_contracts import verify_auto_contract
             verify_auto_contract(writer, entity, body, row.document_snapshot["trade_contract_source"])

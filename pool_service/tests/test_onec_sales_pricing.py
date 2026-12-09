@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from pool_service.onec_draft_models import OneCDraftRequest
+from pool_service.onec_draft_models import OneCDraftRequest, OneCWriteFence
 from pool_service.services import onec_write_requests as writes
 from pool_service.services.onec_draft_intent import document_intent, InvalidIntent
 from pool_service.services.onec_sales_pricing import PRICES, PRICE_TYPES, PERCENT, DISCOUNT, verify_sales_prices
@@ -220,6 +220,62 @@ class RetailMcpTests(TestCase):
         self.fresh.objects[PRICES].clear()
         self.assertFalse(self.call("create_1c_document", self.args).get("isError"))
         self.assertEqual(len(self.fresh.posts), 1)
+
+    def legacy_attempt(self, *, mismatch=False, verified=False):
+        self.args["lines"][0].pop("discount_percent")
+        self.args["lines"][0]["price"] = "61"
+        self.args["tax"].update(expected_total="122", expected_vat="22")
+        self.fresh.lose_response = not verified
+        self.call("create_1c_document", self.args)
+        request = OneCDraftRequest.objects.get(kind="document")
+        body = request.document_snapshot["body"]
+        body.pop("ВидЦен_Key")
+        for line in body["Запасы"]:
+            for name in list(line):
+                if "Скидк" in name:
+                    line.pop(name)
+        request.document_snapshot.pop("sales_pricing_version")
+        request.document_snapshot.pop("sales_price_source_digest")
+        request.save(update_fields=["document_snapshot"])
+        # Model the pre-release content fence, without rewriting the runtime implementation.
+        fence = OneCWriteFence.objects.get(request=request)
+        writer = writes.FreshWriter(writes.integration_config())
+        old_key = writes._fence_key(writer, CUSTOMER_ORDER, writes._identity(request, CUSTOMER_ORDER, body))
+        fence.delete()
+        fence.pk, fence.mismatch = old_key, mismatch
+        fence.save(force_insert=True)
+        self.fresh.lose_response = False
+        return request, fence
+
+    def test_old_unknown_fence_blocks_equivalent_new_chat_and_omitted_price(self):
+        old, fence = self.legacy_attempt()
+        self.confirm(chat="chat-b")
+        self.args["lines"][0].pop("price")
+        result = self.call("create_1c_document", self.args, chat="chat-b")
+        self.assertTrue(result.get("isError"), result)
+        self.assertIn("прежняя попытка", str(result))
+        self.assertEqual(len(self.fresh.posts), 1)
+        fence.refresh_from_db()
+        self.assertIsNone(fence.verified_at)
+        old.refresh_from_db()
+        self.assertNotIn("sales_pricing_version", old.document_snapshot)
+
+    def test_old_mismatch_fence_blocks_equivalent_new_request(self):
+        _old, fence = self.legacy_attempt(mismatch=True)
+        self.args["lines"][0].pop("price")
+        result = self.call("create_1c_document", self.args)
+        self.assertTrue(result.get("isError"), result)
+        self.assertIn("прежняя попытка", str(result))
+        self.assertEqual(len(self.fresh.posts), 1)
+        fence.refresh_from_db()
+        self.assertTrue(fence.mismatch)
+
+    def test_legacy_guard_does_not_block_a_different_order(self):
+        self.legacy_attempt(verified=True)
+        self.args["details"] = "Отдельный синтетический заказ"
+        result = self.call("create_1c_document", self.args)
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual(len(self.fresh.posts), 2)
 
     def test_schema_advertises_retail_and_separate_discount(self):
         tools = self.rpc("tools/list", {}).json()["result"]["tools"]
