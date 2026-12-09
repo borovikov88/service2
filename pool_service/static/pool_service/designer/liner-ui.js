@@ -9,7 +9,8 @@ const PoolLinerUI=(()=>{
     const c=PoolLiner.of(m);if(!c)return [];
     return [['Основная плёнка по раскрою','пог. м',c.base.linear],['Основная плёнка по раскрою','м²',c.base.area],
       ...(c.grip.pieces.length?[['Противоскользящие накладки по раскрою','пог. м',c.grip.linear],['Противоскользящие накладки по раскрою','м²',c.grip.area]]:[]),
-      ['Наружный крепёжный уголок','пог. м',c.angle.total],['Уголок · отрезки по 2 м','шт.',c.angle.sticks]];
+      ['Наружный уголок ПВХ','пог. м',c.angle.total],['Уголок · отрезки по 2 м','шт.',c.angle.sticks],
+      ['Плоская крепёжная полоса ПВХ','пог. м',c.strip.total],['Профиль ПВХ всего','пог. м',c.profileLength]];
   }
   function select(key,label,s){
     return '<label class="field">'+label+'<select data-liner="'+key+'">'+Object.entries(PoolState.choices[key]).map(([v,t])=>'<option value="'+v+'"'+(v===s[key]?' selected':'')+'>'+t+'</option>').join('')+'</select></label>';
@@ -89,12 +90,25 @@ const PoolLinerUI=(()=>{
   function pieceTable(pieces){
     return '<div class="liner-scroll"><table class="liner-cuts">'+header+'<tbody>'+pieces.map(p=>'<tr><td>'+p.id+'</td><td>'+p.surface.name+'</td><td>'+fmt(p.length)+' × '+fmt(p.width)+'</td><td>'+p.roll+'</td><td>'+fmt(Math.round(p.x))+' / '+fmt(Math.round(p.y))+'</td></tr>').join('')+'</tbody></table></div>';
   }
-  function angle(c){
-    const a=c.angle;
-    return '<div class="liner-angle"><h3>Наружный уголок</h3><dl>'+[['Борт чаши',a.rim],['Рёбра проступей',a.stair],['Кромки перепадов дна',a.levels],['Вертикальные выступающие рёбра',a.vertical]].filter(x=>x[1]>.0001).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+fmt(v)+' м</dd></div>').join('')+'<div class="liner-total"><dt>Всего</dt><dd>'+fmt(a.total)+' м · '+a.sticks+' шт. по 2 м</dd></div></dl><p class="liner-method">Количество отрезков рассчитано по общей длине с использованием остатков.</p></div>';
+  function profiles(c){
+    const a=c.angle,s=c.strip;
+    const lengths=[['Внутренний периметр чаши',a.rim],['Рёбра римской лестницы',a.stair],['Наружные кромки уступов дна',a.levels],['Вертикальные выступающие рёбра',a.vertical]];
+    const row=(label,length)=>'<div><dt>'+label+'</dt><dd>'+fmt(length)+' м</dd></div>';
+    return '<div class="liner-angle"><h3>Профиль ПВХ</h3><dl>'+lengths.filter(([,v])=>v>.0001).map(([label,v])=>row(label,v)).join('')+
+      '<div class="liner-total"><dt>Наружный уголок ПВХ</dt><dd>'+fmt(a.total)+' м · '+a.sticks+' шт. по 2 м</dd></div>'+
+      row('Плоская крепёжная полоса ПВХ'+(s.hasSlope?' · верхняя кромка уклона':''),s.total)+
+      '<div class="liner-total"><dt>Профиль ПВХ всего</dt><dd>'+fmt(c.profileLength)+' пог. м</dd></div></dl>'+
+      (s.hasSlope&&s.total===0?'<p class="liner-method">На открытом участке уклона нет прямой верхней кромки поперёк уклона.</p>':'')+'</div>';
   }
   const materials=c=>[c.base,c.grip].filter(s=>s.pieces.length);
-  const allowances='Заход основной плёнки на борт 50 мм. Нахлёст полотен 100 мм. Припуск стыка со дном включён в стеновое полотно. Переливной жёлоб учитывается отдельно в ведомости.';
+  function profileLegend(c){
+    if(!c)return '';
+    const item=(kind,label)=>'<span><i class="pvc-key-'+kind+'" aria-hidden="true"></i>'+label+'</span>';
+    return item('angle','Наружный уголок · '+fmt(c.angle.total)+' м')+
+      (c.strip.hasSlope?item('strip','Полоса по верхней кромке уклона · '+fmt(c.strip.total)+' м'):'')+
+      (c.angle.vertical>0?item('vertical','Вертикальное ребро · метка показывает высоту'):'');
+  }
+  const allowances=m=>'Заход основной плёнки на борт 50 мм. Нахлёст полотен 100 мм. Припуск стыка со дном включён в стеновое полотно.'+(m.g?' Переливной жёлоб учитывается отдельно в ведомости.':'');
   const stairNote='На проступях учтены два слоя. Основная плёнка покрывает проступи, подступенки и боковины. Противоскользящие накладки повторяют открытый контур каждой проступи.';
   function rollViewBox(stocks){
     const length=Math.max(...stocks.map(s=>s.length));
@@ -109,7 +123,7 @@ const PoolLinerUI=(()=>{
     const c=PoolLiner.of(m),s=m.s,stocks=materials(c),viewBox=rollViewBox(stocks);
     const options='<div class="liner-options">'+select('linerWidth','Ширина основной плёнки',s)+size('linerRollLength',s)+select('linerWallMode','Укладка на стенах',s)+'</div>';
     const grip=c.grip.pieces.length?'<div class="liner-options">'+select('linerGripWidth','Ширина накладок',s)+size('linerGripLength',s)+'</div>':'';
-    el.innerHTML='<header class="liner-heading"><h2>Раскрой плёнки</h2><span>Чаша и лестница</span></header>'+options+grip+'<p id="liner-error" class="form-error" role="alert" hidden></p><p class="liner-method">Стены · '+direction[c.direction]+'. Высота полотна с припусками '+fmt(c.wallHeight)+' м. '+allowances+'</p>'+(grip?'<p class="liner-method">'+stairNote+'</p>':'')+'<details class="liner-maps"><summary>Расположение полотен на чаше</summary>'+maps(m,c)+'</details>'+stocks.map((stock,i)=>material(stock,i,viewBox)).join('')+angle(c);
+    el.innerHTML='<header class="liner-heading"><h2>Раскрой плёнки</h2><span>Чаша и лестница</span></header>'+options+grip+'<p id="liner-error" class="form-error" role="alert" hidden></p><p class="liner-method">Стены · '+direction[c.direction]+'. Высота полотна с припусками '+fmt(c.wallHeight)+' м. '+allowances(m)+'</p>'+(grip?'<p class="liner-method">'+stairNote+'</p>':'')+'<details class="liner-maps"><summary>Расположение полотен на чаше</summary>'+maps(m,c)+'</details>'+profiles(c)+stocks.map((stock,i)=>material(stock,i,viewBox)).join('');
     el._model=m;
   }
   function print(m,safe){
@@ -122,12 +136,12 @@ const PoolLinerUI=(()=>{
       const summary=heading+'<p>Рулон '+fmt(s.width)+' × '+fmt(s.length)+' м. Чистая поверхность '+fmt(s.net)+' м². Стены · '+direction[c.direction]+'. Остаток полной ширины '+fmt(s.remaining)+' пог. м.</p>';
       const compact=s.rolls.length===1&&s.pieces.length<=8;
       for(let j=0;j<s.rolls.length;j+=4){
-        sheets.push(intro+summary+s.rolls.slice(j,j+4).map(r=>diagram(r,s,i===1,'print',viewBox)).join('')+(j===0?'<p>'+allowances+'</p>'+(i?'<p>'+stairNote+'</p>':''):'')+(compact?pieceTable(s.pieces):''));
+        sheets.push(intro+summary+s.rolls.slice(j,j+4).map(r=>diagram(r,s,i===1,'print',viewBox)).join('')+(j===0?'<p>'+allowances(m)+'</p>'+(i?'<p>'+stairNote+'</p>':''):'')+(compact?pieceTable(s.pieces):''));
       }
       for(let j=0;!compact&&j<s.pieces.length;j+=22)sheets.push(intro+heading+pieceTable(s.pieces.slice(j,j+22)));
     }
-    sheets[sheets.length-1]+=angle(c);
+    sheets[sheets.length-1]+=profiles(c);
     return sheets.map(body=>'<div class="sheet liner-sheet">'+body+'</div>').join('');
   }
-  return {render,print,rows};
+  return {render,print,rows,profileLegend};
 })();

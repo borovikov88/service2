@@ -593,5 +593,5 @@ const PoolGeometry = (() => {
     m.q.jets=m.jetPoints.length+m.fittings.counts.wallReturn;
     return m;
   }
-  return {build,unite,migrateOffsets,jets,validateRing,gutter,area,perimeter,bounds,inside,subtract,intersect,splitPositions,plane,z,rect,positive,signed,grow,collectFaces};
+  return {build,unite,migrateOffsets,jets,validateRing,gutter,area,perimeter,bounds,inside,subtract,intersect,splitPositions,plane,z,rect,positive,signed,grow,collectFaces,walkBoundaries};
 })();

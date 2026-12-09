@@ -6,7 +6,7 @@ import {capturePosition, restorePosition, installQuickVariants} from './viewport
 import {tableLinked, setTableLinked, applyLinkedRowChange, applyLinkedAdd, applyLinkedRowExcluded, applyLinkedTableExcluded} from './table-links.js?v=1';
 import {installHelp} from './help.js?v=6';
 import {displayNumber, money, indivisible, exactNumber, cleanNote, bindNumber, rawValue, installNumbers} from './numbers.js?v=3';
-import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, quantityRequired, moveRow} from './state.js?v=20';
+import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, quantityRequired, moveRow} from './state.js?v=21';
 
 const root = document.querySelector('#pool-estimator');
 const $ = selector => root.querySelector(selector);
@@ -250,7 +250,12 @@ function renderDesigner() {
       const layer=d.liner[key];
       if(Number(layer.linear)) rows.push([name,displayNumber(layer.linear)+' пог. м × '+displayNumber(layer.width)+' м · '+displayNumber(layer.area)+' м²']);
     }
-    rows.push(['Наружный уголок',displayNumber(d.liner.angle.total)+' м · '+d.liner.angle.sticks+' шт. по 2 м']);
+    const metres = value => Number(value).toLocaleString('ru-RU', {maximumFractionDigits:3})+' пог. м';
+    rows.push(['Наружный уголок ПВХ',metres(d.liner.angle.total)+' · '+d.liner.angle.sticks+' шт. по 2 м']);
+    if(d.liner.strip_length != null){
+      rows.push(['Плоская крепёжная полоса ПВХ',metres(d.liner.strip_length)]);
+      rows.push(['Профиль ПВХ всего',metres(Number(d.liner.angle.total)+Number(d.liner.strip_length))]);
+    }
   }
   const labels={light:'Подводный светильник',floorReturn:'Форсунка донная',wallReturn:'Форсунка стеновая',skimmer:'Скиммер',suction:'Стеновой водозабор',drain:'Донный слив',ladder:'Навесная лестница'};
   for(const f of d.fittings) rows.push([labels[f.kind]+(f.steps?' · ступеней '+f.steps:''), f.quantity+' шт.']);

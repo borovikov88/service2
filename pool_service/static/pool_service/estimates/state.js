@@ -108,6 +108,7 @@ export function automaticQuantity(snapshot, variantKey, row) {
   const cut = snapshot.inputs?.designer_takeoff?.liner;
   if (cut && row.basis === 'liner_cut_area') return cut.base.area;
   if (cut && row.basis === 'liner_grip_area') return cut.grip.area;
+  if (row.basis === 'liner_strip_length') return cut?.strip_length ?? null;
   if (row.basis === 'liner_corner') return String(cut ? cut.angle.sticks : Math.ceil(Number(snapshot.geometry.perimeter)/2));
   if (row.basis === 'lighting') return ['light_transformer','light_controller'].includes(row.kind) ? '1' : snapshot.inputs.light_count;
   if (row.basis === 'level_system') return '1';

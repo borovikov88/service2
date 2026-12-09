@@ -105,13 +105,20 @@ class DesignerModelTests(SimpleTestCase):
             'grip': dict(width='1.65', roll_length=25, rolls=1, linear='1.752', area='2.8908', net='1.8125'),
             'angle': dict(rim=18, stair='4.25', levels=2, vertical='.5', total='24.75', sticks=13),
         }
+        legacy = estimate_designer.normalize(data)
+        self.assertNotIn('strip_length', legacy['liner'])
+        self.assertNotIn('liner_strip_length', estimate_designer.metrics(legacy))
+        data['liner']['strip_length'] = '7.1234567'
         snap = pool_estimates.generate({**INPUTS, 'finish':'film', 'designer_takeoff':data})
         for result in (snap, pool_estimates.evaluate(snap), pool_estimates.recalculate(snap, INPUTS)):
             for tier in result['variants'].values():
                 rows_by_id = {r['id']:r for b in tier['blocks'] for r in b['rows']}
                 for key, quantity in [('finish_material','49.4208'),('finish_grip','2.8908'),
-                                      ('finish_geotextile','45'),('finish_work','39'),('liner_corner_2m','13')]:
+                                      ('finish_geotextile','45'),('finish_work','39'),('liner_corner_2m','13'),
+                                      ('finish_fixing_strip','7.1234567')]:
                     self.assertEqual(Decimal(rows_by_id[key]['quantity']), Decimal(quantity))
+                self.assertEqual(rows_by_id['finish_fixing_strip']['unit'], 'пог. м')
+                self.assertIsNone(rows_by_id['finish_fixing_strip']['price'])
                 self.assertIn('24.75', rows_by_id['liner_corner_2m']['construction_quantity_note'])
         from pool_service.services import estimate_catalog
         from .test_estimate_liner import film, stock
@@ -147,6 +154,9 @@ class DesignerModelTests(SimpleTestCase):
         bad['liner']['base']['area'] = 999
         with self.assertRaises(pool_estimates.EstimateInputError):
             estimate_designer.normalize(bad)
+        for value in (None, True, '-0.1', 'NaN'):
+            with self.subTest(strip_length=value), self.assertRaises(pool_estimates.EstimateInputError):
+                estimate_designer.normalize({**data, 'liner': {**data['liner'], 'strip_length': value}})
 
     def test_invalid_or_unrelated_data_rejected(self):
         for mut in [lambda d:d.update(format='legacy'), lambda d:d['geometry'].update(volume='NaN'),

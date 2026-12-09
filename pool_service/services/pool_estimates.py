@@ -371,6 +371,9 @@ def finish_rows(finish, metrics, variant="economy", include_works=True):
         if Decimal(metrics.get('liner_grip_area', '0')) > 0:
             rows.append(make_row('finish_grip', 'Противоскользящая плёнка на проступи по раскрою', 'м²',
                                  metrics['liner_grip_area'], 'liner_grip_area'))
+        if Decimal(metrics.get('liner_strip_length', '0')) > 0:
+            rows.append(make_row('finish_fixing_strip', 'Плоская крепёжная полоса ПВХ для плёнки', 'пог. м',
+                                 metrics['liner_strip_length'], 'liner_strip_length'))
     for row in rows:
         row["finish_type"] = finish
     works.identify(rows[1])

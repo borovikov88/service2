@@ -70,3 +70,14 @@ main{max-width:1600px;margin:auto;padding:20px clamp(14px,3vw,54px) 36px}.projec
 .liner-roll pattern rect{stroke:none}.liner-roll pattern path{stroke:#548063}.liner-roll .liner-tail rect{stroke:#53745c}
 @media print{.liner-tail-label,.liner-roll svg{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 .service-back{color:#e2f2eb;text-decoration:underline;text-underline-offset:3px;font-size:.86rem;white-space:nowrap}
+.profile-metric{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;margin:0 16px 14px;padding-top:10px;border-top:1px solid #d5dfd9;font-variant-numeric:tabular-nums}
+.profile-metric>span{font-size:.84rem;color:var(--secondary)}
+.profile-tools,.profile-legend{display:flex;align-items:center;flex-wrap:wrap;gap:4px 15px}
+.profile-tools{padding:9px 15px 3px}.profile-tools .check{font-size:.85rem}
+.profile-legend{color:var(--secondary);font-size:.76rem}.profile-legend span{display:inline-flex;align-items:center;gap:6px}
+.pvc-key-angle,.pvc-key-strip{width:24px;border-top:4px solid #924211}
+.pvc-key-strip{border-top:3px dashed #492875}.pvc-key-vertical{width:12px;height:12px;border:2px solid #924211;border-radius:50%}
+.pvc-routes polyline{stroke-linejoin:round}.pvc-angle{stroke:#924211;stroke-width:5.5}
+.pvc-strip-halo,.pvc-strip{stroke-dasharray:8 4}.pvc-strip-halo{stroke:#fff;stroke-width:3.8}.pvc-strip{stroke:#492875;stroke-width:2.4}
+.pvc-vertical{fill:none;stroke:#924211;stroke-width:2}.pvc-height rect{fill:#fff6e9;stroke:#a86135;stroke-width:.8}.drawing .pvc-height text{fill:#77340f;font-size:10px;stroke:none}
+@media print{.profile-legend{font-size:9px}.pvc-routes,.profile-legend,.pvc-height,.pvc-vertical{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
