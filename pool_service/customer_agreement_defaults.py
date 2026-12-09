@@ -3,9 +3,10 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django import forms
+from django.core.validators import RegexValidator
 
 from .client_crm_models import ClientOwnedObject
-from .customer_agreement_profiles import AgreementCustomerProfile, AgreementSupplierProfile, AgreementVatPolicy
+from .customer_agreement_profiles import AgreementCustomerProfile, AgreementIssuer, AgreementSupplierProfile, AgreementVatPolicy
 from .models import Pool
 
 WEEKLY = "В стоимость входит один плановый выезд специалиста каждую неделю в месяцы обслуживания."
@@ -68,11 +69,66 @@ class AgreementCustomerProfileForm(forms.ModelForm):
         return data
 
 
+INN_VALIDATOR = RegexValidator(r"\A(?:[0-9]{10}|[0-9]{12})\Z", "Укажите 10 или 12 цифр ИНН.")
+SUPPLIER_FIELDS = ["legal_name", "legal_address", "ogrn", "signatory", "kpp", *BANK_LABELS]
+SUPPLIER_LABELS = {
+    "legal_name": "Полное наименование в договоре", "legal_address": "Юридический адрес исполнителя",
+    "ogrn": "ОГРН или ОГРНИП", "signatory": "Подписант, должность и основание полномочий",
+    "kpp": "КПП", **BANK_LABELS,
+}
+
+
 class AgreementSupplierProfileForm(forms.ModelForm):
+    inn = forms.CharField(label="ИНН для договора", max_length=12, required=False, validators=[INN_VALIDATOR])
+
+    def clean_inn(self):
+        value = self.cleaned_data["inn"]
+        org = self.instance.organization
+        if AgreementIssuer.objects.filter(organization=org, inn=value or (org.inn or "").strip()).exists():
+            raise forms.ValidationError("Исполнитель с этим ИНН уже есть в этом разделе.")
+        return value
+
     class Meta:
         model = AgreementSupplierProfile
-        fields = ["signatory", "kpp", *BANK_LABELS]
-        labels = {"signatory": "Подписант исполнителя, должность и основание полномочий", "kpp": "КПП", **BANK_LABELS}
+        fields = ["inn", *SUPPLIER_FIELDS]
+        labels = SUPPLIER_LABELS
+
+
+class AgreementIssuerForm(forms.ModelForm):
+    inn = forms.CharField(label="ИНН", max_length=12, validators=[INN_VALIDATOR])
+
+    class Meta:
+        model = AgreementIssuer
+        fields = ["name", "inn", "is_entrepreneur", *SUPPLIER_FIELDS, "city", "phone", "is_active"]
+        labels = {
+            "name": "Краткое название в списке", "city": "Город заключения договора", "phone": "Телефон",
+            "is_entrepreneur": "Индивидуальный предприниматель",
+            "is_active": "Доступен для новых договоров", **SUPPLIER_LABELS,
+        }
+
+    def __init__(self, *args, organization, **kwargs):
+        self.organization = organization
+        super().__init__(*args, **kwargs)
+        self.fields["legal_name"].required = True
+
+    def clean(self):
+        data = super().clean()
+        inn = data.get("inn")
+        if inn:
+            if len(inn) != (12 if data.get("is_entrepreneur") else 10):
+                self.add_error("inn", "Для ИП нужен ИНН из 12 цифр; для организации — из 10.")
+            primary = getattr(self.organization, "agreement_profile", None)
+            primary_inn = getattr(primary, "inn", "") or (self.organization.inn or "").strip()
+            if inn == primary_inn or AgreementIssuer.objects.filter(
+                organization=self.organization, inn=inn
+            ).exclude(pk=self.instance.pk).exists():
+                self.add_error("inn", "Исполнитель с этим ИНН уже есть в этом разделе.")
+        if data.get("is_entrepreneur") and data.get("kpp"):
+            self.add_error("kpp", "У ИП нет КПП.")
+        ogrn = data.get("ogrn")
+        if ogrn and (not ogrn.isascii() or not ogrn.isdecimal() or len(ogrn) != (15 if data.get("is_entrepreneur") else 13)):
+            self.add_error("ogrn", "Укажите 15 цифр ОГРНИП или 13 цифр ОГРН.")
+        return data
 
 
 class AgreementVatPolicyForm(forms.ModelForm):

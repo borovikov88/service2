@@ -1,3 +1,5 @@
+from datetime import date
+from decimal import Decimal
 from io import BytesIO
 
 from django.contrib.auth import get_user_model
@@ -6,11 +8,13 @@ from django.urls import reverse
 from docx import Document
 
 from pool_service.customer_agreement_models import CustomerAgreementDraft
+from pool_service.customer_agreement_profiles import AgreementIssuer, AgreementSupplierProfile, AgreementVatPolicy
 from pool_service.customer_agreement_forms import TEMPLATE
 from pool_service.client_crm_models import ClientOwnedObject
 from pool_service.crm_commercial_models import CrmAccess
 from pool_service.models import Client, Organization, OrganizationAccess
 from pool_service.client_crm_models import ClientCRMProfile
+
 
 
 class CustomerAgreementsTests(TestCase):
@@ -169,3 +173,102 @@ class CustomerAgreementsTests(TestCase):
         endpoint = reverse("customer_agreement_counterparties") + f"?org_id={self.org.pk}&q=Тест"
         found = self.client.get(endpoint).json()["items"]
         self.assertEqual([item["id"] for item in found], [self.customer.pk])
+
+    def test_select_issuer_without_changing_client_scope_or_existing_snapshot(self):
+        profile_values = dict(organization=self.org, updated_by=self.owner)
+        alternate = AgreementIssuer.objects.create(
+            **profile_values, name="Исполнитель Б", legal_name="Тестовое ООО Б", inn="1000000002",
+            kpp="100000002", ogrn="1000000000002", legal_address="Юридический адрес Б",
+            settlement_account="10000000000000000002", bank_name="Банк Б", signatory="директора Тестова (устав)",
+        )
+        individual = AgreementIssuer.objects.create(
+            **profile_values, name="Исполнитель В", legal_name="Индивидуальный предприниматель Тестов",
+            inn="100000000003", ogrn="100000000000003", is_entrepreneur=True,
+            legal_address="Адрес ИП", signatory="Тестов И. И.",
+        )
+        common = dict(
+            organization=self.org, valid_from=date(2027, 1, 1), valid_until=date(2027, 12, 31),
+            created_by=self.owner, reference="Тестовое основание",
+        )
+        AgreementVatPolicy.objects.create(**common, mode="exempt")
+        AgreementVatPolicy.objects.create(**common, issuer=alternate, mode="included", rate=Decimal("22"))
+        page = self.client.get(self.create_url)
+        self.assertContains(page, 'Исполнитель Б')
+        self.assertContains(page, 'Исполнитель В')
+        self.assertNotContains(page, "10000000000000000002")
+        AgreementSupplierProfile.objects.create(
+            organization=self.org, updated_by=self.owner, inn="1000000001", legal_address="Адрес по реквизитам",
+        )
+        base = self.client.post(self.create_url, self.form()).context["previews"][0]
+        self.assertEqual(base["supplier"], "Тестовый исполнитель")
+        self.assertEqual(base["vat"], "Без НДС.")
+        self.assertEqual(base["supplier_inn"], "1000000001")
+        self.assertIn("Адрес: Адрес по реквизитам", [x["text"] for x in base["paragraphs"]])
+        chosen = self.client.post(self.create_url, self.form(issuer=alternate.pk))
+        self.assertContains(chosen, "Юридический адрес Б")
+        self.assertContains(chosen, "Проверочный адрес")
+        self.assertContains(chosen, "10000000000000000002")
+        self.assertContains(chosen, "НДС 22 %")
+        self.assertContains(chosen, "директора Тестова")
+        self.assertNotContains(chosen, "Адрес ИП")
+        self.assertEqual(CustomerAgreementDraft.objects.count(), 0)
+        self.client.post(self.create_url, {"action": "save", "preview_token": chosen.context["preview_token"]})
+        draft = CustomerAgreementDraft.objects.order_by("pk").first()
+        self.assertEqual(draft.organization, self.org)
+        self.assertEqual(draft.counterparty, self.customer)
+        self.assertEqual(draft.snapshot["issuer_id"], alternate.pk)
+        AgreementIssuer.objects.filter(pk=alternate.pk).update(legal_address="Новый адрес Б")
+        word = self.client.get(reverse("customer_agreement_word", args=[draft.pk]) + f"?org_id={self.org.pk}")
+        rendered = [paragraph.text for paragraph in Document(BytesIO(b"".join(word.streaming_content))).paragraphs]
+        self.assertIn("Адрес: Юридический адрес Б", rendered)
+        self.assertNotIn("Адрес: Новый адрес Б", rendered)
+
+        chosen = self.client.post(self.create_url, self.form(issuer=individual.pk))
+        doc = chosen.context["previews"][0]
+        self.assertEqual(doc["vat"], "")
+        self.assertIn("именуемый", doc["paragraphs"][1]["text"])
+        self.assertIn("ОГРНИП 100000000000003", [x["text"] for x in doc["paragraphs"]])
+        self.assertEqual(sum(p["text"].startswith("КПП ") for p in doc["paragraphs"]), 1)
+
+    def test_only_owner_can_manage_issuers_and_foreign_or_inactive_ids_are_rejected(self):
+        foreign = AgreementIssuer.objects.create(
+            organization=self.other, name="Другой исполнитель", inn="1000000004", updated_by=self.outside,
+        )
+        route = reverse("customer_agreement_supplier_profile") + f"?org_id={self.org.pk}"
+        new_url = route + "&issuer=new"
+        data = {"action": "profile", "name": "Исполнитель А", "legal_name": "Тестовое ООО А",
+                "inn": "1000000005", "legal_address": "Юридический адрес А", "is_active": "on"}
+        self.assertContains(self.client.get(new_url), "Добавить исполнителя")
+        result = self.client.post(new_url, data)
+        self.assertEqual(result.status_code, 302)
+        created = AgreementIssuer.objects.get(organization=self.org)
+        self.assertEqual(created.updated_by, self.owner)
+        self.assertEqual(self.client.post(new_url, data).status_code, 200)
+        self.assertEqual(AgreementIssuer.objects.filter(organization=self.org).count(), 1)
+        self.assertEqual(self.client.get(route + f"&issuer={foreign.pk}").status_code, 404)
+        self.assertEqual(self.client.post(self.create_url, self.form(issuer=foreign.pk)).status_code, 400)
+        self.assertEqual(self.client.post(self.create_url, self.form(issuer=[created.pk, foreign.pk])).status_code, 400)
+        preview = self.client.post(self.create_url, self.form(issuer=created.pk))
+        self.assertEqual(preview.status_code, 200)
+        AgreementIssuer.objects.filter(pk=created.pk).update(is_active=False)
+        self.assertNotContains(self.client.get(self.create_url), "Исполнитель А")
+        self.assertEqual(self.client.post(self.create_url, self.form(issuer=created.pk)).status_code, 400)
+        self.assertEqual(self.client.post(self.create_url, {"action": "save", "preview_token": preview.context["preview_token"]}).status_code, 409)
+        self.assertEqual(CustomerAgreementDraft.objects.count(), 0)
+        self.client.force_login(self.manager)
+        self.assertEqual(self.client.get(new_url).status_code, 403)
+        self.assertEqual(self.client.post(new_url, data).status_code, 403)
+        self.assertEqual(self.client.get(route + f"&issuer={created.pk}").status_code, 403)
+
+    def test_committing_issuer_vat_policy_does_not_change_default_and_checks_overlap(self):
+        issuer = AgreementIssuer.objects.create(
+            organization=self.org, name="Исполнитель Б", inn="1000000002", updated_by=self.owner,
+        )
+        route = reverse("customer_agreement_supplier_profile") + f"?org_id={self.org.pk}"
+        vat = {"action": "vat", "valid_from": "2027-01-01", "valid_until": "2027-12-31",
+               "mode": "exempt", "reference": "Тестовое подтверждение"}
+        self.assertEqual(self.client.post(route, vat).status_code, 302)
+        self.assertEqual(self.client.post(route + f"&issuer={issuer.pk}", vat).status_code, 302)
+        self.assertContains(self.client.post(route + f"&issuer={issuer.pk}", vat), "пересекающиеся даты")
+        self.assertEqual(AgreementVatPolicy.objects.filter(organization=self.org, issuer__isnull=True).count(), 1)
+        self.assertEqual(AgreementVatPolicy.objects.filter(organization=self.org, issuer=issuer).count(), 1)

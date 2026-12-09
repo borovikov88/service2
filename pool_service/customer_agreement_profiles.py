@@ -3,8 +3,10 @@ from django.conf import settings
 from django.db import models
 
 
-class AgreementSupplierProfile(models.Model):
-    organization = models.OneToOneField("Organization", on_delete=models.PROTECT, related_name="agreement_profile")
+class SupplierRequisites(models.Model):
+    legal_name = models.CharField(max_length=255, blank=True)
+    legal_address = models.CharField(max_length=400, blank=True)
+    ogrn = models.CharField(max_length=15, blank=True)
     signatory = models.CharField(max_length=400, blank=True)
     kpp = models.CharField(max_length=20, blank=True)
     settlement_account = models.CharField(max_length=20, blank=True)
@@ -13,6 +15,31 @@ class AgreementSupplierProfile(models.Model):
     bank_bik = models.CharField(max_length=9, blank=True)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+
+
+class AgreementSupplierProfile(SupplierRequisites):
+    inn = models.CharField(max_length=12, blank=True)
+    organization = models.OneToOneField("Organization", on_delete=models.PROTECT, related_name="agreement_profile")
+
+
+class AgreementIssuer(SupplierRequisites):
+    """A distinct legal issuer within a CRM workspace, not a second CRM tenant."""
+    organization = models.ForeignKey("Organization", on_delete=models.PROTECT, related_name="agreement_issuers")
+    name = models.CharField(max_length=120)
+    inn = models.CharField(max_length=12)
+    is_entrepreneur = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    city = models.CharField(max_length=100, blank=True)
+    phone = models.CharField(max_length=60, blank=True)
+
+    class Meta:
+        ordering = ["name", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "inn"], name="agreement_issuer_org_inn_uq"),
+        ]
 
 
 class AgreementCustomerProfile(models.Model):
@@ -35,6 +62,7 @@ class AgreementCustomerProfile(models.Model):
 
 class AgreementVatPolicy(models.Model):
     organization = models.ForeignKey("Organization", on_delete=models.PROTECT, related_name="agreement_vat_policies")
+    issuer = models.ForeignKey(AgreementIssuer, null=True, blank=True, on_delete=models.PROTECT, related_name="vat_policies")
     valid_from = models.DateField()
     valid_until = models.DateField()
     mode = models.CharField(max_length=16, choices=[("included", "НДС включён в цену"), ("exempt", "Без НДС")])

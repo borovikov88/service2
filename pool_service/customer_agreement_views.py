@@ -22,6 +22,7 @@ from .client_queries import active_clients
 from .customer_agreement_forms import MaintenanceDraftForm, TEMPLATE, build_documents
 from .customer_agreement_defaults import service_addresses
 from .customer_agreement_models import CustomerAgreementDraft
+from .customer_agreement_profiles import AgreementIssuer
 from .models import Client, Employee, Organization, OrganizationAccess
 from .services.crm_role_runtime import resolve_crm_capabilities
 from .staff_call_models import StaffAccount
@@ -90,10 +91,11 @@ def _drafts(access):
     return qs
 
 
-def _preview_token(request, access, client, documents):
+def _preview_token(request, access, client, documents, issuer):
     return signing.dumps({
         "user": request.user.pk, "org": access.organization_id, "client": client.pk,
         "batch": str(uuid4()), "documents": documents, "template": TEMPLATE,
+        "issuer": issuer.pk if issuer else None,
     }, salt=SALT, compress=True)
 
 
@@ -107,6 +109,8 @@ def _read_preview(request, access):
     if token["template"] != TEMPLATE:
         raise signing.BadSignature
     get_object_or_404(_clients(access), pk=token["client"])
+    if token.get("issuer") and not _active_issuers(access).filter(pk=token["issuer"]).exists():
+        raise signing.BadSignature
     return token
 
 
@@ -131,6 +135,8 @@ def _save(request, access, token):
             existing = _drafts(access).filter(**lookup).order_by("part").first()
             if existing:
                 return existing
+            if token.get("issuer") and not _active_issuers(access).filter(pk=token["issuer"]).exists():
+                raise PermissionDenied
             CustomerAgreementDraft.objects.bulk_create([
                 CustomerAgreementDraft(**lookup, part=doc["part"], template_version=TEMPLATE, snapshot=doc)
                 for doc in token["documents"]
@@ -215,11 +221,19 @@ def create(request):
     return _create(request, access)
 
 
+def _active_issuers(access):
+    return AgreementIssuer.objects.filter(organization_id=access.organization_id, is_active=True)
+
+
 def _create(request, access):
     org = access.organization
     base = reverse("customer_agreement_create") + f"?org_id={org.pk}"
     registry_url = reverse("customer_agreements") + f"?org_id={org.pk}"
-    form = MaintenanceDraftForm(initial={"year": timezone.localdate().year + 1, "grouping": "periods", "template": TEMPLATE})
+    issuers = _active_issuers(access)
+    primary = getattr(org, "agreement_profile", None)
+    issuer_choices = [("", getattr(primary, "legal_name", "") or org.name), *issuers.values_list("pk", "name")]
+    form = MaintenanceDraftForm(initial={"year": timezone.localdate().year + 1, "grouping": "periods", "template": TEMPLATE},
+                                issuer_choices=issuer_choices)
     previews, token, counterparty, error, addresses = [], "", None, "", []
     status = 200
     if request.method == "POST":
@@ -237,7 +251,9 @@ def _create(request, access):
                 first = _save(request, access, payload)
                 return redirect(f"{registry_url}&selected={first.pk}#agreement-preview")
         elif action == "preview":
-            form = MaintenanceDraftForm(request.POST)
+            if len(request.POST.getlist("issuer")) > 1:
+                return HttpResponseBadRequest("Выберите одного исполнителя.")
+            form = MaintenanceDraftForm(request.POST, issuer_choices=issuer_choices)
             valid = form.is_valid()
             if form.cleaned_data.get("counterparty"):
                 counterparty = _clients(access).filter(pk=form.cleaned_data["counterparty"]).first()
@@ -255,8 +271,10 @@ def _create(request, access):
                     status = 400
                 else:
                     form.cleaned_data["object_address"] = address
-                    previews = build_documents(form.cleaned_data, org, counterparty)
-                    token = _preview_token(request, access, counterparty, previews)
+                    selected_issuer = form.cleaned_data["issuer"]
+                    issuer = get_object_or_404(issuers, pk=selected_issuer) if selected_issuer else None
+                    previews = build_documents(form.cleaned_data, org, counterparty, issuer=issuer)
+                    token = _preview_token(request, access, counterparty, previews, issuer)
             else:
                 status = 400
         else:

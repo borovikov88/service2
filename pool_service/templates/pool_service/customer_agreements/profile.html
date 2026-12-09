@@ -4,6 +4,15 @@
 <section class="container py-4">
   <p><a href="{{ return_url }}">← Назад</a></p>
   <h1 class="h3">{{ title }}</h1>
+  {% if profile_url %}
+  <nav aria-label="Исполнители договоров" class="d-flex flex-wrap gap-2 mb-3">
+    <a class="btn btn-outline-secondary" href="{{ profile_url }}"{% if not selected_issuer %} aria-current="page"{% endif %}>{{ primary_name }}</a>
+    {% for issuer in issuers %}
+    <a class="btn btn-outline-secondary" href="{{ profile_url }}&amp;issuer={{ issuer.pk }}"{% if issuer.pk|stringformat:"s" == selected_issuer %} aria-current="page"{% endif %}>{{ issuer.name }}{% if not issuer.is_active %} (скрыт){% endif %}</a>
+    {% endfor %}
+    <a class="btn btn-outline-primary" href="{{ profile_url }}&amp;issuer=new"{% if selected_issuer == "new" %} aria-current="page"{% endif %}>Добавить исполнителя</a>
+  </nav>
+  {% endif %}
   <p>Настройки применяются к новым черновикам. Они не меняют 1С и ранее сохранённые договоры.</p>
   <form method="post">
     {% csrf_token %}

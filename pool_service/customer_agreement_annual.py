@@ -64,7 +64,7 @@ def _ruble_words(raw):
 
 
 
-def legal_paragraphs(doc, organization, supplier, customer):
+def legal_paragraphs(doc, organization, supplier, customer, *, issuer=None):
     result = []
 
     def add(text, heading=False):
@@ -75,11 +75,15 @@ def legal_paragraphs(doc, organization, supplier, customer):
             heading, content = FIXED[index]
             add(content, heading)
 
-    add(f'«___» ____________ 20___ г.                                  г. {organization.city or "____________"}')
+    city = (issuer.city if issuer else organization.city) or "____________"
+    add(f'«___» ____________ 20___ г.                                  г. {city}')
     procurement = f', в соответствии с {doc["procurement_basis"]}' if doc["procurement_basis"] else ""
+    entrepreneur = bool(issuer and issuer.is_entrepreneur)
+    supplier_intro = f'{doc["supplier"]}, именуем{"ый" if entrepreneur else "ое"} в дальнейшем «Исполнитель»'
+    if not entrepreneur:
+        supplier_intro += f', в лице {doc["supplier_signatory"] or "[подписант исполнителя и основание полномочий]"}'
     add(
-        f'{doc["supplier"]}, именуемое в дальнейшем «Исполнитель», в лице '
-        f'{doc["supplier_signatory"] or "[подписант исполнителя и основание полномочий]"}, с одной стороны, '
+        f'{supplier_intro}, с одной стороны, '
         f'и {doc["customer"]}, именуемое в дальнейшем «Заказчик», в лице '
         f'{doc["customer_signatory"] or "[подписант заказчика и основание полномочий]"}, с другой стороны, '
         f'заключили настоящий договор{procurement} о нижеследующем:'
@@ -113,16 +117,22 @@ def legal_paragraphs(doc, organization, supplier, customer):
         f'Месяцы обслуживания: {", ".join(doc["months"])}.'
     )
     clauses(33, 34, 35, 36, 37, 42)
+    supplier_address = getattr(supplier, "legal_address", "") or ("" if issuer else organization.address)
+    supplier_phone = issuer.phone if issuer else organization.phone
     for role, name, inn, kpp, address, party, sign in [
-        ("Исполнитель", doc["supplier"], doc["supplier_inn"], getattr(supplier, "kpp", ""), organization.address, supplier, doc["supplier_signatory"]),
+        ("Исполнитель", doc["supplier"], doc["supplier_inn"], getattr(supplier, "kpp", ""), supplier_address, supplier, doc["supplier_signatory"]),
         ("Заказчик", doc["customer"], doc["customer_inn"], doc["customer_kpp"], getattr(customer, "legal_address", ""), customer, doc["customer_signatory"]),
     ]:
         add(f"{role}:", True)
         add(name)
-        phone = f", тел.: {organization.phone}" if role == "Исполнитель" and organization.phone else ""
+        executor = role == "Исполнитель"
+        phone = f", тел.: {supplier_phone}" if executor and supplier_phone else ""
         add(f'Адрес: {address or "[юридический адрес]"}{phone}')
         add(f'ИНН {inn or "__________"}')
-        add(f'КПП {kpp or "__________"}')
+        if not (executor and entrepreneur):
+            add(f'КПП {kpp or "__________"}')
+        if executor and (ogrn := getattr(supplier, "ogrn", "")):
+            add(f'{"ОГРНИП" if entrepreneur else "ОГРН"} {ogrn}')
         add(f'р/с {getattr(party, "settlement_account", "") or "____________________"} в {getattr(party, "bank_name", "") or "____________________"}')
         add(f'к/с {getattr(party, "correspondent_account", "") or "____________________"}')
         add(f'БИК {getattr(party, "bank_bik", "") or "_________"}')
