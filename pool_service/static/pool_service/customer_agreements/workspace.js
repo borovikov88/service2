@@ -8,6 +8,13 @@
     const selected = form.querySelector("[data-counterparty-selected]");
     const address = form.elements.object_address;
     let timer, request, addressRequest;
+    const stale = document.querySelector("[data-preview-stale]");
+    const previewActions = document.querySelector("[data-preview-actions]");
+    form.elements.issuer?.addEventListener("change", () => {
+      if (!previewActions || !stale) return;
+      for (const button of previewActions.querySelectorAll("button")) button.disabled = true;
+      stale.hidden = false;
+    });
     const loadAddresses = async (customer) => {
       addressRequest?.abort();
       const controller = new AbortController();

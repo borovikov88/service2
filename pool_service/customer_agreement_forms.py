@@ -14,6 +14,8 @@ TITLE = "Договор № _____ на обслуживание бассейна
 
 
 class MaintenanceDraftForm(forms.Form):
+    issuer = forms.TypedChoiceField(label="Исполнитель", required=False, coerce=int, empty_value=None,
+                                    widget=forms.Select(attrs={"class": "form-select"}))
     counterparty = forms.IntegerField(min_value=1, max_value=9223372036854775807, widget=forms.HiddenInput)
     template = forms.ChoiceField(label="Шаблон", choices=[(TEMPLATE, "Годовое обслуживание бассейна")])
     year = forms.IntegerField(label="Год обслуживания", min_value=2000, max_value=2099)
@@ -33,6 +35,10 @@ class MaintenanceDraftForm(forms.Form):
     object_address = forms.CharField(label="Адрес бассейна из карточки", max_length=400, required=False, widget=forms.Select)
     procurement_basis = forms.CharField(label="Основание и требования закупки (если применимо)", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
 
+    def __init__(self, *args, issuer_choices=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["issuer"].choices = issuer_choices
+
     def clean(self):
         data = super().clean()
         months = sorted(set(data.get("months", [])))
@@ -49,18 +55,24 @@ class MaintenanceDraftForm(forms.Form):
         return data
 
 
-def build_documents(data, organization, counterparty):
+def build_documents(data, organization, counterparty, issuer=None):
     from .customer_agreement_defaults import CUSTOMER_DUTIES, SCOPE, WEEKLY, payment_terms, vat_for_periods
 
     crm = getattr(counterparty, "crm_profile", None)
-    supplier = getattr(organization, "agreement_profile", None)
+    supplier = issuer or getattr(organization, "agreement_profile", None)
     customer = getattr(counterparty, "agreement_profile", None)
     year, monthly = data["year"], data["monthly"]
-    policies = list(organization.agreement_vat_policies.filter(valid_from__year__lte=year, valid_until__year__gte=year))
+    policies = list(organization.agreement_vat_policies.filter(
+        issuer=issuer, valid_from__year__lte=year, valid_until__year__gte=year,
+    ))
     acceptance, payment = payment_terms(customer)
     shared = {
         "title": TITLE, "template": TEMPLATE, "year": year,
-        "supplier": organization.name, "supplier_inn": organization.inn or "",
+        "supplier": ((supplier.legal_name or supplier.name) if issuer else
+                     (getattr(supplier, "legal_name", "") or organization.name)),
+        "supplier_inn": (getattr(supplier, "inn", "") or ("" if issuer else organization.inn)) or "",
+        "issuer_id": issuer.pk if issuer else None,
+
         "customer": (crm.legal_name if crm else "") or counterparty.name,
         "customer_inn": counterparty.inn or "", "customer_kpp": crm.kpp if crm else "",
         "monthly": f"{monthly:.2f}", "object_address": data["object_address"],
@@ -88,5 +100,5 @@ def build_documents(data, organization, counterparty):
             "Перед подписанием сверьте основание закупки и применимость ссылки на 44-ФЗ в п. 2.1.3. "
             "Пункт сохранён из исходного образца."
         )
-        doc["paragraphs"] = legal_paragraphs(doc, organization, supplier, customer)
+        doc["paragraphs"] = legal_paragraphs(doc, organization, supplier, customer, issuer=issuer)
     return documents
