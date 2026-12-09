@@ -1,0 +1,20 @@
+{% extends 'pool_service/base.html' %}
+{% block title %}Шаблоны договоров · Service2{% endblock %}
+{% block content %}
+<main class="container py-4">
+  <nav class="mb-3"><a href="{% url 'customer_agreements' %}?org_id={{ organization.pk }}">Договоры</a> / Шаблоны</nav>
+  <h1 class="h3">Шаблоны договоров</h1>
+  <p>{{ organization.name }}</p>
+  <div class="table-responsive"><table class="table"><thead><tr><th>Название</th><th>Назначение</th><th>Версия</th></tr></thead>
+  <tbody>{% for t in templates %}<tr><td><a href="{% url 'agreement_template_edit' t.pk %}?org_id={{ organization.pk }}">{{ t.name }}</a></td><td>{{ t.get_purpose_display }}</td><td>{{ t.version }}</td></tr>
+  {% empty %}<tr><td colspan="3">Шаблоны пока не загружены.</td></tr>{% endfor %}</tbody></table></div>
+  <details class="my-3"{% if common_form.errors %} open{% endif %}><summary>Шаблоны по умолчанию для всех МАДОУ</summary>
+    <form method="post" class="mt-2">{% csrf_token %}{{ common_form.as_p }}<button class="btn btn-outline-primary" name="action" value="defaults">Сохранить выбор для МАДОУ</button></form></details>
+  {% if item %}<h2 class="h5 mt-4">Новая версия · {{ item.name }}</h2><p><a href="{{ base }}">Добавить отдельный шаблон</a></p>{% else %}<h2 class="h5 mt-4">Добавить шаблон</h2>{% endif %}
+  <form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<button class="btn btn-primary">Сохранить версию</button></form>
+  <details class="mt-3"><summary>Поля для подстановки в Word</summary>
+  <p>Вставьте поля прямо в текст или таблицу DOCX. Для обслуживания укажите заказчика, месяцы и сумму. Для товаров и дополнительных услуг — заказчика, перечень и сумму.</p>
+  <p>Для срока оплаты и источника средств можно задать текст образца после знака | внутри поля. Условие из карточки заказчика имеет приоритет.</p>
+  <dl>{% for key, label in fields.items %}<dt>{{ label }}</dt><dd><code>{% templatetag openvariable %}{{ key }}{% templatetag closevariable %}</code></dd>{% endfor %}</dl></details>
+  {% if revisions %}<h2 class="h5 mt-4">Версии</h2><ul>{% for r in revisions %}<li><a href="{% url 'agreement_template_source' r.pk %}?org_id={{ organization.pk }}">Скачать Word · версия {{ r.number }}</a> · {{ r.created_at|date:"d.m.Y" }}</li>{% endfor %}</ul>{% endif %}
+</main>{% endblock %}

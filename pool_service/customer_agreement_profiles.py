@@ -51,6 +51,8 @@ class AgreementCustomerProfile(models.Model):
     bank_name = models.CharField(max_length=255, blank=True)
     correspondent_account = models.CharField(max_length=20, blank=True)
     bank_bik = models.CharField(max_length=9, blank=True)
+    procurement_basis = models.CharField(max_length=1200, blank=True)
+    extra_details = models.CharField(max_length=1000, blank=True)
     payment_funding = models.CharField(max_length=255, blank=True)
     payment_rule = models.CharField(max_length=32, blank=True)
     receipt_channel = models.CharField(max_length=16, blank=True, choices=[("act", "Акт вне ЕИС"), ("eis", "Документ о приёмке в ЕИС")])

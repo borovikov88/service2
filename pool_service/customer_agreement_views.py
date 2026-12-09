@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.paginator import Paginator
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.http import FileResponse, HttpResponseBadRequest, JsonResponse
@@ -18,10 +18,13 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
+from .agreement_catalog import available_templates, defaults_for
+from .agreement_docx import filled_document, preview_blocks
+from .agreement_template_documents import build_private_documents
 from .client_queries import active_clients
 from .customer_agreement_forms import MaintenanceDraftForm, TEMPLATE, build_documents
 from .customer_agreement_defaults import service_addresses
-from .customer_agreement_models import CustomerAgreementDraft
+from .customer_agreement_models import AgreementPurpose, AgreementTemplateRevision, CustomerAgreementDraft
 from .customer_agreement_profiles import AgreementIssuer
 from .models import Client, Employee, Organization, OrganizationAccess
 from .services.crm_role_runtime import resolve_crm_capabilities
@@ -94,7 +97,8 @@ def _drafts(access):
 def _preview_token(request, access, client, documents, issuer):
     return signing.dumps({
         "user": request.user.pk, "org": access.organization_id, "client": client.pk,
-        "batch": str(uuid4()), "documents": documents, "template": TEMPLATE,
+        "batch": str(uuid4()), "template": documents[0]["template"],
+        "documents": [{k: v for k, v in doc.items() if k != "blocks"} for doc in documents],
         "issuer": issuer.pk if issuer else None,
     }, salt=SALT, compress=True)
 
@@ -106,9 +110,17 @@ def _read_preview(request, access):
     token = signing.loads(raw, salt=SALT, max_age=1800)
     if token["user"] != request.user.pk or token["org"] != access.organization_id:
         raise PermissionDenied
-    if token["template"] != TEMPLATE:
-        raise signing.BadSignature
     get_object_or_404(_clients(access), pk=token["client"])
+    if token["template"] != TEMPLATE:
+        first = token["documents"][0]
+        revision = AgreementTemplateRevision.objects.filter(pk=first.get("revision_id"),
+            template__organization_id=access.organization_id).first()
+        if not revision or token["template"] != f"word-{revision.pk}":
+            raise signing.BadSignature
+        for doc in token["documents"]:
+            if doc.get("revision_id") != revision.pk or doc["template"] != token["template"]:
+                raise signing.BadSignature
+            doc["blocks"] = preview_blocks(filled_document(revision, doc["values"]))
     if token.get("issuer") and not _active_issuers(access).filter(pk=token["issuer"]).exists():
         raise signing.BadSignature
     return token
@@ -138,7 +150,8 @@ def _save(request, access, token):
             if token.get("issuer") and not _active_issuers(access).filter(pk=token["issuer"]).exists():
                 raise PermissionDenied
             CustomerAgreementDraft.objects.bulk_create([
-                CustomerAgreementDraft(**lookup, part=doc["part"], template_version=TEMPLATE, snapshot=doc)
+                CustomerAgreementDraft(**lookup, part=doc["part"], template_version=doc["template"],
+                                       template_revision_id=doc.get("revision_id"), snapshot=doc)
                 for doc in token["documents"]
             ])
     except IntegrityError:
@@ -232,9 +245,25 @@ def _create(request, access):
     issuers = _active_issuers(access)
     primary = getattr(org, "agreement_profile", None)
     issuer_choices = [("", getattr(primary, "legal_name", "") or org.name), *issuers.values_list("pk", "name")]
-    form = MaintenanceDraftForm(initial={"year": timezone.localdate().year + 1, "grouping": "periods", "template": TEMPLATE},
-                                issuer_choices=issuer_choices)
+    templates = list(available_templates(org.pk))
+    initial = {"year": timezone.localdate().year + 1, "grouping": "periods", "template": "auto",
+               "purpose": AgreementPurpose.MAINTENANCE}
     previews, token, counterparty, error, addresses = [], "", None, "", []
+    if request.method == "GET" and request.GET.get("client_id"):
+        key = request.GET["client_id"]
+        if not key.isascii() or not key.isdigit() or len(key) > 18:
+            return HttpResponseBadRequest("Некорректный контрагент.")
+        counterparty = get_object_or_404(_clients(access), pk=int(key))
+        initial["counterparty"] = counterparty.pk
+        profile = getattr(counterparty, "agreement_profile", None)
+        initial.update(procurement_basis=getattr(profile, "procurement_basis", ""), extra_details=getattr(profile, "extra_details", ""))
+        if request.GET.get("purpose") in AgreementPurpose.values:
+            initial["purpose"] = request.GET["purpose"]
+        addresses = service_addresses(org, counterparty)
+        if len(addresses) == 1:
+            initial["object_address"] = addresses[0]
+    form = MaintenanceDraftForm(initial=initial, issuer_choices=issuer_choices, templates=templates)
+    form.fields["object_address"].widget.choices = [("", "Выберите адрес")] + [(a, a) for a in addresses]
     status = 200
     if request.method == "POST":
         if len(request.POST.urlencode()) > 100000:
@@ -253,7 +282,7 @@ def _create(request, access):
         elif action == "preview":
             if len(request.POST.getlist("issuer")) > 1:
                 return HttpResponseBadRequest("Выберите одного исполнителя.")
-            form = MaintenanceDraftForm(request.POST, issuer_choices=issuer_choices)
+            form = MaintenanceDraftForm(request.POST, issuer_choices=issuer_choices, templates=templates)
             valid = form.is_valid()
             if form.cleaned_data.get("counterparty"):
                 counterparty = _clients(access).filter(pk=form.cleaned_data["counterparty"]).first()
@@ -262,26 +291,50 @@ def _create(request, access):
                 addresses = service_addresses(org, counterparty)
                 form.fields["object_address"].widget.choices = [("", "Выберите адрес")] + [(x, x) for x in addresses]
             if valid:
-                address = form.cleaned_data["object_address"]
-                if not address and len(addresses) == 1:
-                    address = addresses[0]
-                if address not in addresses:
-                    form.add_error("object_address", "Выберите адрес объекта из карточки." if addresses
-                                   else "В карточке контрагента не указан адрес бассейна.")
-                    status = 400
+                data = form.cleaned_data
+                purpose = data["purpose"]
+                selected = data["template"]
+                if selected == "auto":
+                    default = defaults_for(counterparty).get(purpose)
+                    selected = str(default[0].pk) if default else TEMPLATE if purpose == AgreementPurpose.MAINTENANCE else ""
+                private = next((t for t in templates if str(t.pk) == selected and t.purpose == purpose), None)
+                revision = private.revisions.select_related("template").first() if private else None
+                legacy = selected == TEMPLATE and purpose == AgreementPurpose.MAINTENANCE
+                if not legacy and not revision:
+                    form.add_error("template", "Выберите загруженный шаблон этого назначения.")
+                if legacy and data.get("first_date"):
+                    form.add_error("first_date", "Точная дата начала доступна для шаблонов Word.")
+                if purpose == AgreementPurpose.MAINTENANCE:
+                    address = data["object_address"] or (addresses[0] if len(addresses) == 1 else "")
+                    if address not in addresses:
+                        form.add_error("object_address", "Выберите адрес объекта из карточки." if addresses
+                                       else "В карточке контрагента не указан адрес бассейна.")
+                    else:
+                        data["object_address"] = address
                 else:
-                    form.cleaned_data["object_address"] = address
-                    selected_issuer = form.cleaned_data["issuer"]
-                    issuer = get_object_or_404(issuers, pk=selected_issuer) if selected_issuer else None
-                    previews = build_documents(form.cleaned_data, org, counterparty, issuer=issuer)
-                    token = _preview_token(request, access, counterparty, previews, issuer)
-            else:
+                    data["object_address"] = ""
+                if not form.errors:
+                    issuer = get_object_or_404(issuers, pk=data["issuer"]) if data["issuer"] else None
+                    if revision:
+                        try:
+                            previews = build_private_documents(data, org, counterparty, issuer, revision)
+                        except ValidationError as exc:
+                            form.add_error(None, exc)
+                        except ValueError:
+                            form.add_error(None, "Проверьте текст полей: Word не поддерживает один из введённых символов.")
+                    else:
+                        previews = build_documents(data, org, counterparty, issuer=issuer)
+                    if previews:
+                        token = _preview_token(request, access, counterparty, previews, issuer)
+            if form.errors:
                 status = 400
         else:
             return HttpResponseBadRequest("Неизвестное действие.")
 
     return render(request, "pool_service/customer_agreements/create.html", {
         "organization": org, "form": form, "base": base, "registry_url": registry_url,
+        "template_purposes": {str(t.pk): t.purpose for t in templates} | {TEMPLATE: AgreementPurpose.MAINTENANCE},
+        "customer_defaults": {k: str(v[0].pk) for k, v in defaults_for(counterparty).items()} if counterparty else {},
         "previews": previews, "preview_token": token, "counterparty": counterparty, "error": error,
         "can_edit_contract_profiles": access.role == "owner",
     }, status=status)
@@ -297,7 +350,11 @@ def counterparties(request):
         if not selected.isascii() or not selected.isdigit() or len(selected) > 18:
             return HttpResponseBadRequest("Некорректный контрагент.")
         client = get_object_or_404(_clients(access), pk=int(selected))
-        return JsonResponse({"addresses": service_addresses(access.organization, client)})
+        profile = getattr(client, "agreement_profile", None)
+        return JsonResponse({"addresses": service_addresses(access.organization, client),
+                             "procurement_basis": getattr(profile, "procurement_basis", ""),
+                             "extra_details": getattr(profile, "extra_details", ""),
+                             "defaults": {k: str(v[0].pk) for k, v in defaults_for(client).items()}})
     q = request.GET.get("q", "").strip()[:100]
     if len(q) < 2:
         return JsonResponse({"items": []})
@@ -325,6 +382,13 @@ def download_word(request, draft_id):
     access, _ = _scope(request)
     draft = get_object_or_404(_drafts(access), pk=draft_id)
     doc = draft.snapshot
+    if draft.template_revision_id:
+        revision = get_object_or_404(AgreementTemplateRevision, pk=draft.template_revision_id,
+                                     template__organization_id=access.organization_id)
+        result = filled_document(revision, doc["values"])
+        note = result.add_paragraph("Черновик • Не подписан")
+        result.element.body.insert(0, note._p)
+        return _word_response(result, draft)
     result = Document()
     result.add_heading(doc["title"], 0)
     result.add_paragraph("Черновик • Не подписан")
@@ -354,6 +418,10 @@ def download_word(request, draft_id):
         result.add_heading("График обслуживания", level=1)
         result.add_paragraph("Обслуживание только в перечисленные месяцы.")
         _word_periods(result, doc)
+    return _word_response(result, draft)
+
+
+def _word_response(result, draft):
     buffer = BytesIO()
     result.save(buffer)
     buffer.seek(0)

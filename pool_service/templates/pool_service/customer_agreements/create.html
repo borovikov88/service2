@@ -2,7 +2,7 @@
 {% block title %}Новый договор · Service2{% endblock %}
 {% block extra_head %}{{ block.super }}
 <link rel="stylesheet" href="{% static 'pool_service/customer_agreements/workspace.css' %}">
-<script src="{% static 'pool_service/customer_agreements/workspace.js' %}" defer></script>
+<script src="{% static 'pool_service/customer_agreements/workspace.js' %}?v=docx-library" defer></script>
 {% endblock %}
 {% block content %}
 <main class="container-fluid py-4 px-3 agreement-workspace">
@@ -13,8 +13,10 @@
   </header>
   {% if error %}<p role="alert" class="alert alert-warning">{{ error }}</p>{% endif %}
   <div class="agreement-layout">
-      <section class="agreement-panel" aria-label="Новый план обслуживания">
-        <h2 class="h5">Новый план обслуживания</h2>
+      {{ template_purposes|json_script:"agreement-template-purposes" }}
+      {{ customer_defaults|json_script:"agreement-customer-defaults" }}
+      <section class="agreement-panel" aria-label="Условия договора">
+        <h2 class="h5">Условия договора</h2>
         <form method="post" action="{{ base }}#agreement-preview" data-agreement-form>
           {% csrf_token %}
           {{ form.counterparty }}
@@ -27,18 +29,18 @@
           <p data-counterparty-selected class="small">{% if counterparty %}Выбран: {{ counterparty.name }}{% else %}Введите минимум два символа и выберите контрагента.{% endif %}</p>
           {{ form.counterparty.errors }}{{ form.non_field_errors }}
           <p class="small">Подписанты, срок оплаты и НДС берутся из подтверждённых профилей.
-          Перечень работ и еженедельные выезды берутся из шаблона.
+
           {% if counterparty and can_edit_contract_profiles %}<a href="{% url 'customer_agreement_customer_profile' counterparty.pk %}?org_id={{ organization.pk }}">Проверить реквизиты покупателя</a>{% endif %}</p>
           {% for field in form.visible_fields %}
             {% if field.name == "issuer" %}
             {% elif field.name == "months" or field.name == "split_before" %}
-              <fieldset class="agreement-months-wrap" {% if field.name == "split_before" %}data-manual-boundaries{% endif %}>
+              <fieldset data-field="{{ field.name }}" class="agreement-months-wrap" {% if field.name == "split_before" %}data-manual-boundaries{% endif %}>
                 <legend>{{ field.label }}</legend>
                 {% if field.name == "months" %}<button class="btn btn-sm btn-outline-secondary mb-2" type="button" data-all-months>Все 12 месяцев</button>{% endif %}
                 {{ field.errors }}{{ field }}
               </fieldset>
             {% else %}
-              <div class="agreement-field">{{ field.label_tag }}{{ field.errors }}{{ field }}</div>
+              <div class="agreement-field" data-field="{{ field.name }}">{{ field.label_tag }}{{ field.errors }}{{ field }}</div>
             {% endif %}
           {% endfor %}
           <button class="btn btn-primary" type="submit" name="action" value="preview">Предпросмотр</button>
@@ -47,7 +49,7 @@
     <aside id="agreement-preview" class="agreement-panel agreement-preview" aria-label="Предварительный просмотр">
       <h2 class="h5">Предварительный просмотр</h2>
       {% if previews %}
-        <p data-preview-stale class="alert alert-warning" hidden>Исполнитель изменён. Сформируйте предпросмотр заново.</p>
+        <p data-preview-stale class="alert alert-warning" hidden>Данные изменились. Сформируйте предпросмотр заново.</p>
         <p>Документов: {{ previews|length }}. Пока ничего не сохранено.</p>
         <form method="post" action="{{ base }}" class="d-flex flex-wrap gap-2 mb-3" data-preview-actions>
           {% csrf_token %}<input type="hidden" name="preview_token" value="{{ preview_token }}">

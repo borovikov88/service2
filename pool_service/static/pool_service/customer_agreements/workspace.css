@@ -13,3 +13,5 @@
 .agreement-print-actions{margin-bottom:1rem}
 @media(max-width:850px){.agreement-layout{grid-template-columns:1fr}.agreement-preview{position:static;max-height:none;overflow:visible}}
 @media print{.agreement-print{margin:0;padding:0;max-width:none}.agreement-print-actions{display:none}.agreement-paper{border:0;padding:0}.agreement-paper:not(:last-child){break-after:page}.agreement-periods tr{break-inside:avoid}@page{margin:16mm}}
+
+.agreement-field[hidden],.agreement-months-wrap[hidden]{display:none}

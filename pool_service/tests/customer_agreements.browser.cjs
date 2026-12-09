@@ -41,7 +41,7 @@ const { chromium } = require("playwright");
     assert.deepEqual(await paper.locator("tbody tr td:first-child").allTextContents(), ["Январь","Февраль","Март","Апрель","Октябрь","Ноябрь","Декабрь"]);
     const issuer = page.getByLabel(/^Исполнитель:?$/);
     await issuer.selectOption(f.issuer);
-    await page.getByText("Исполнитель изменён. Сформируйте предпросмотр заново.").waitFor();
+    await page.getByText("Данные изменились. Сформируйте предпросмотр заново.").waitFor();
     assert.equal(await page.getByRole("button",{name:"Сохранить черновики"}).isDisabled(),true);
     assert.equal(await page.getByLabel("Адрес бассейна из карточки").inputValue(), "Проверочный адрес");
     await page.getByRole("button", {name:"Предпросмотр",exact:true}).click();
