@@ -381,6 +381,13 @@ def _verify(writer, entity, fence, body, row, identity, status):
             "price_includes_vat": remote["СуммаВключаетНДС"],
             "lines": [{"vat_rate_ref": line["СтавкаНДС_Key"], "vat": str(line["СуммаНДС"]),
                        "total": str(line["Всего"])} for line in remote[table]]}
+        if (row.document_snapshot or {}).get("sales_pricing_version") == 1:
+            receipt["sales_price_source"] = "onec_retail_register"
+            receipt["amounts"]["price_type_ref"] = remote["ВидЦен_Key"]
+            for result_line, line in zip(receipt["amounts"]["lines"], remote[table]):
+                result_line.update(price=str(line["Цена"]), quantity=str(line["Количество"]),
+                    discount_percent=str(line["ПроцентСкидкиНаценки"]),
+                    discount_amount=str(line["СуммаСкидкиНаценки"]))
         if entity == EXTRA_EXPENSES:
             receipt["allocation_verification"] = "creation_fields"
             receipt["purchase_receipts"] = list(dict.fromkeys(line["ДокументПоступления"] for line in remote["Запасы"]))
@@ -432,6 +439,9 @@ def _document_snapshot(row, writer, authenticated):
                 from .onec_trade_tax import EXTRA_EXPENSES, SALES
                 if entity in SALES and getattr(writer, "sales_vat_source", None):
                     locked.document_snapshot["sales_vat_source"] = writer.sales_vat_source
+                if entity in SALES and getattr(writer, "sales_price_source_digest", None):
+                    locked.document_snapshot.update(sales_pricing_version=1,
+                        sales_price_source_digest=writer.sales_price_source_digest)
                 if entity == EXTRA_EXPENSES:
                     locked.document_snapshot["expense_version"] = 1
                 if entity == PRICE_SETTING:
@@ -515,6 +525,11 @@ def _run_one(row, writer, source, position, authenticated=None):
         if direct_document and entity in TRADE and (row.document_snapshot or {}).get("trade_version") != 2:
             raise WriteError("Старый план документа не проверен новым расчётом НДС. Подготовьте новый запрос; запись не выполнялась.")
         require_complete_snapshot(entity, body)
+        from .onec_sales_pricing import verify_sales_prices
+        if direct_document:
+            snapshot = row.document_snapshot or {}
+            verify_sales_prices(writer, entity, body,
+                snapshot.get("sales_price_source_digest") if snapshot.get("sales_pricing_version") == 1 else None)
         if direct_document and (row.document_snapshot or {}).get("trade_contract_source"):
             from .onec_trade_contracts import verify_auto_contract
             verify_auto_contract(writer, entity, body, row.document_snapshot["trade_contract_source"])

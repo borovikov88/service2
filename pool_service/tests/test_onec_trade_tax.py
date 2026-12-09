@@ -62,6 +62,8 @@ class TradeTaxTests(SimpleTestCase):
 
     def compile(self, args=None):
         intent = document_intent(args or self.args)
+        # VAT matrix deliberately exercises both supported price-type modes.
+        self.fresh.objects["Catalog_ВидыЦен"][0]["ЦенаВключаетНДС"] = intent.get("tax", {}).get("price_includes_vat", True)
         return document_payload(self.writer, entity_for(self.writer, intent["document_type"]), intent, str(uuid4()), datetime(2026, 12, 1, tzinfo=timezone.utc))
 
     def test_four_documents_two_price_modes_and_different_seller_tax(self):

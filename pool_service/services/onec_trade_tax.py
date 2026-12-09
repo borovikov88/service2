@@ -175,6 +175,8 @@ def complete_trade(writer, entity, body, intent):
     _trade_header(writer, entity, body, intent)
     policy = seller_policy(writer, body["Организация_Key"], body["Date"],
                            confirmed_general_rate=tax.get("default_rate")) if entity in SALES else None
+    from .onec_sales_pricing import complete_sales_prices, manual_discount, PERCENT, DISCOUNT
+    complete_sales_prices(writer, entity, body)
     # Cache only within this compilation, never across employees or attempts.
     rates, cards = {}, {}
     def lookup_rate(*, key=None, hint=None):
@@ -203,10 +205,12 @@ def complete_trade(writer, entity, body, intent):
         _set_checked(row, "ЕдиницаИзмерения_Type", "StandardODATA." + UNITS)
         quantity = number(row.get("Количество"), "Количество", positive=True)
         price = number(row.get("Цена"), "Цена")
-        # Unsupported auto discounts, excise and delivery must never silently disappear.
+        # Manual discounts preserve the price. Automatic discounts/bonuses remain unsupported.
         for name, value in row.items():
+            if name in {PERCENT, DISCOUNT} and entity in TRADE:
+                continue
             if ("Скидк" in name or "Акциз" in name) and number(value, name):
-                raise WriteError("Для скидок/акциза требуется отдельный проверенный расчёт. Передайте согласованную цену после скидки.")
+                raise WriteError("Автоматические скидки, бонусы и акциз требуют отдельного расчёта. Используйте ручную скидку строки.")
         rate_hint = line.get("vat_rate", tax.get("default_rate"))
         explicit = lookup_rate(key=row.get("СтавкаНДС_Key"), hint=rate_hint) if row.get("СтавкаНДС_Key") or rate_hint is not None else None
         if explicit and row.get("СтавкаНДС_Key") and rate_hint is not None and guid(explicit["Ref_Key"]) != guid(lookup_rate(hint=rate_hint)["Ref_Key"]):
@@ -219,7 +223,18 @@ def complete_trade(writer, entity, body, intent):
         row["СтавкаНДС_Key"] = guid(rate["Ref_Key"])
         percent = number(rate["Ставка"], "Ставка")
         taxable |= not rate["НеОблагается"]
-        amount = money(price * quantity)
+        if entity in SALES or (entity in TRADE and (PERCENT in row or DISCOUNT in row)):
+            from .onec_write_documents import complex_fields
+            discount_columns = complex_fields(writer, writer.entities[entity].field_types[table])
+            if not {PERCENT, DISCOUNT} <= discount_columns.keys():
+                raise WriteError("В строках 1С не опубликованы процент и сумма ручной скидки.")
+            amount = manual_discount(row, quantity, price)
+        else:
+            amount = money(price * quantity)
+        if entity in SALES:
+            for name in discount_columns:
+                if "Скидк" in name and name not in {PERCENT, DISCOUNT}:
+                    row[name] = "0"
         _put_amount(row, "Сумма", amount)
         calculated_vat = money(amount * percent / (100 + percent) if body["СуммаВключаетНДС"] else amount * percent / 100)
         if "vat_amount" in line:

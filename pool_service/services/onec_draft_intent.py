@@ -33,14 +33,16 @@ def _number(value, *, zero_allowed=False):
 
 
 def _line(value):
-    _fields(value, ("item", "quantity"), ("article", "unit", "price", "vat_rate", "vat_amount"))
+    _fields(value, ("item", "quantity"), ("article", "unit", "price", "vat_rate", "vat_amount", "discount_percent"))
     row = {"item": _text(value["item"]), "quantity": _number(value["quantity"])}
     for name in ("article", "unit", "vat_rate"):
         if name in value:
             row[name] = _text(value[name], 100)
-    for name in ("price", "vat_amount"):
+    for name in ("price", "vat_amount", "discount_percent"):
         if name in value:
             row[name] = _number(value[name], zero_allowed=True)
+    if Decimal(row.get("discount_percent", "0")) > 100:
+        raise InvalidIntent("Ручная скидка должна быть от 0 до 100 процентов.")
     return row
 
 

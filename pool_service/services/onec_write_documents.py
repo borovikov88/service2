@@ -149,6 +149,8 @@ def _friendly_order(writer, intent, supplier, columns):
                   "ЕдиницаИзмерения": unit, "ЕдиницаИзмерения_Type": "StandardODATA.Catalog_КлассификаторЕдиницИзмерения"}
         if "price" in line:
             result["Цена"] = line["price"]
+        if "discount_percent" in line:
+            result["ПроцентСкидкиНаценки"] = line["discount_percent"]
         writer.reviewed_lines.append({"position": number, "requested": line["item"], "article": line.get("article", ""),
                                       "name": checked_ref(writer, ITEMS, card["Ref_Key"]), "quantity": line["quantity"],
                                       "unit": checked_ref(writer, "Catalog_КлассификаторЕдиницИзмерения", unit)})
@@ -200,7 +202,7 @@ def document_payload(writer, entity, intent, key, submitted_at):
         dedicated[table] = _friendly_order(writer, intent, None if entity in SALES else dedicated.get("Контрагент_Key") or body.get("Контрагент_Key"), columns)
         if any(not row.keys() <= columns.keys() for row in dedicated[table]):
             raise WriteError("Колонки заказа отличаются от ожидаемых. Используйте табличные части по схеме 1С.")
-        if any("Цена" in row for row in dedicated[table]):
+        if entity not in SALES and any("Цена" in row for row in dedicated[table]):
             if any("Цена" not in row for row in dedicated[table]):
                 raise WriteError("Укажите цену каждой позиции заказа. Для бесплатной позиции укажите 0.")
 
