@@ -18,6 +18,9 @@
         <form method="post" action="{{ base }}#agreement-preview" data-agreement-form>
           {% csrf_token %}
           {{ form.counterparty }}
+          <div class="agreement-field">{{ form.issuer.label_tag }}{{ form.issuer.errors }}{{ form.issuer }}
+            {% if can_edit_contract_profiles %}<a class="small" href="{% url 'customer_agreement_supplier_profile' %}?org_id={{ organization.pk }}" target="_blank" rel="noopener">Реквизиты исполнителей</a>{% endif %}
+          </div>
           <label for="counterparty-search">Контрагент</label>
           <input class="form-control" id="counterparty-search" type="search" autocomplete="off" placeholder="Название или ИНН" value="{{ counterparty.name }}" data-url="{% url 'customer_agreement_counterparties' %}?org_id={{ organization.pk }}">
           <div class="list-group" data-counterparty-matches aria-live="polite"></div>
@@ -27,7 +30,8 @@
           Перечень работ и еженедельные выезды берутся из шаблона.
           {% if counterparty and can_edit_contract_profiles %}<a href="{% url 'customer_agreement_customer_profile' counterparty.pk %}?org_id={{ organization.pk }}">Проверить реквизиты покупателя</a>{% endif %}</p>
           {% for field in form.visible_fields %}
-            {% if field.name == "months" or field.name == "split_before" %}
+            {% if field.name == "issuer" %}
+            {% elif field.name == "months" or field.name == "split_before" %}
               <fieldset class="agreement-months-wrap" {% if field.name == "split_before" %}data-manual-boundaries{% endif %}>
                 <legend>{{ field.label }}</legend>
                 {% if field.name == "months" %}<button class="btn btn-sm btn-outline-secondary mb-2" type="button" data-all-months>Все 12 месяцев</button>{% endif %}
@@ -43,8 +47,9 @@
     <aside id="agreement-preview" class="agreement-panel agreement-preview" aria-label="Предварительный просмотр">
       <h2 class="h5">Предварительный просмотр</h2>
       {% if previews %}
+        <p data-preview-stale class="alert alert-warning" hidden>Исполнитель изменён. Сформируйте предпросмотр заново.</p>
         <p>Документов: {{ previews|length }}. Пока ничего не сохранено.</p>
-        <form method="post" action="{{ base }}" class="d-flex flex-wrap gap-2 mb-3">
+        <form method="post" action="{{ base }}" class="d-flex flex-wrap gap-2 mb-3" data-preview-actions>
           {% csrf_token %}<input type="hidden" name="preview_token" value="{{ preview_token }}">
           <button name="action" value="save" class="btn btn-primary">Сохранить черновики</button>
           <button name="action" value="print" formtarget="_blank" class="btn btn-outline-secondary">Печать</button>

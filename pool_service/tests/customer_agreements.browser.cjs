@@ -39,6 +39,14 @@ const { chromium } = require("playwright");
     await paper.nth(1).waitFor();
     assert.equal(await paper.count(),2);
     assert.deepEqual(await paper.locator("tbody tr td:first-child").allTextContents(), ["Январь","Февраль","Март","Апрель","Октябрь","Ноябрь","Декабрь"]);
+    const issuer = page.getByLabel(/^Исполнитель:?$/);
+    await issuer.selectOption(f.issuer);
+    await page.getByText("Исполнитель изменён. Сформируйте предпросмотр заново.").waitFor();
+    assert.equal(await page.getByRole("button",{name:"Сохранить черновики"}).isDisabled(),true);
+    assert.equal(await page.getByLabel("Адрес бассейна из карточки").inputValue(), "Проверочный адрес");
+    await page.getByRole("button", {name:"Предпросмотр",exact:true}).click();
+    await paper.nth(1).getByText("Адрес: Проверочный адрес исполнителя",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Сохранить черновики"}).isEnabled(),true);
     const align = async () => page.evaluate(() => {
       const layout = document.querySelector(".agreement-layout");
       return {display:getComputedStyle(layout).display, columns:getComputedStyle(layout).gridTemplateColumns.split(" ").length, pageWidth:document.documentElement.scrollWidth, viewport:innerWidth};

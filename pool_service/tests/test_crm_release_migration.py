@@ -8,7 +8,7 @@ from django.utils import timezone
 
 
 class CrmReleaseMigrationTests(TransactionTestCase):
-    release = [('pool_service', '0220_pool_design_projects')]
+    release = [('pool_service', '0221_agreement_issuers')]
     production = [('pool_service', '0182_merge_onec_review_crm_contact')]
     prepared = [('pool_service', '0185_crm_failure_stage')]
 
@@ -69,7 +69,8 @@ class CrmReleaseMigrationTests(TransactionTestCase):
                 '0208_onec_ticketless_drafts', '0209_crm_mailbox', '0210_onec_chat_identity', '0211_mailbox_accounts',
                 '0212_mail_reader_workspace', '0213_mail_attachment_indicator', '0214_mail_rich_content',
                 '0215_website_callback_tasks', '0216_website_message_page', '0217_onec_counterparty_drafts',
-                '0218_customer_agreement_drafts', '0219_customer_agreement_profiles', '0220_pool_design_projects'])
+                '0218_customer_agreement_drafts', '0219_customer_agreement_profiles', '0220_pool_design_projects',
+                '0221_agreement_issuers'])
         else:
             self.assertEqual(plan, ['0172_clientimportcandidate_review_state_and_more',
                 '0182_merge_onec_review_crm_contact', '0186_merge_crm_release', '0187_enable_aqualine_crm_close', '0188_crm_card_comments', '0189_contact_management',
@@ -83,7 +84,8 @@ class CrmReleaseMigrationTests(TransactionTestCase):
                 '0208_onec_ticketless_drafts', '0209_crm_mailbox', '0210_onec_chat_identity', '0211_mailbox_accounts',
                 '0212_mail_reader_workspace', '0213_mail_attachment_indicator', '0214_mail_rich_content',
                 '0215_website_callback_tasks', '0216_website_message_page', '0217_onec_counterparty_drafts',
-                '0218_customer_agreement_drafts', '0219_customer_agreement_profiles', '0220_pool_design_projects'])
+                '0218_customer_agreement_drafts', '0219_customer_agreement_profiles', '0220_pool_design_projects',
+                '0221_agreement_issuers'])
         executor.migrate(self.release)
         new = executor.loader.project_state(self.release).apps
         self.assertFalse(new.get_model("pool_service", "CrmMailbox").objects.exists())
@@ -92,7 +94,7 @@ class CrmReleaseMigrationTests(TransactionTestCase):
         self.assertFalse(new.get_model("pool_service", "OneCWriteFence").objects.exists())
         self.assertFalse(new.get_model("pool_service", "OneCChatIdentity").objects.exists())
         self.assertFalse(new.get_model("pool_service", "CustomerAgreementDraft").objects.exists())
-        for model in ("AgreementCustomerProfile", "AgreementSupplierProfile", "AgreementVatPolicy"):
+        for model in ("AgreementCustomerProfile", "AgreementSupplierProfile", "AgreementVatPolicy", "AgreementIssuer"):
             self.assertFalse(new.get_model("pool_service", model).objects.exists())
         for name, pk, snapshot in snapshots:
             current = new.get_model('pool_service', name).objects.filter(pk=pk).values().get()
