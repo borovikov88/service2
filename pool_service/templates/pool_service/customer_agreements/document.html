@@ -3,7 +3,12 @@
   <p class="agreement-draft">ЧЕРНОВИК · НЕ ПОДПИСАН</p>
   <h2>{{ doc.title }}</h2>
   {% if doc.draft_notice %}<p class="agreement-draft-notice"><strong>{{ doc.draft_notice }}</strong></p>{% endif %}
-  {% if doc.paragraphs %}
+  {% if doc.revision_id %}
+    <p class="small">Версия шаблона {{ doc.version }}</p>
+    {% for block in doc.blocks %}{% if block.rows %}
+      <table class="table table-sm"><tbody>{% for row in block.rows %}<tr>{% for cell in row %}<td colspan="{{ cell.span }}">{{ cell.text|linebreaksbr }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
+    {% else %}<p>{{ block.text|linebreaksbr }}</p>{% endif %}{% endfor %}
+  {% elif doc.paragraphs %}
     {% for paragraph in doc.paragraphs %}
       {% if paragraph.heading %}<h3>{{ paragraph.text }}</h3>
       {% else %}<p>{{ paragraph.text|linebreaksbr }}</p>{% endif %}

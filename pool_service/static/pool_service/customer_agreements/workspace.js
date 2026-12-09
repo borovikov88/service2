@@ -10,11 +10,48 @@
     let timer, request, addressRequest;
     const stale = document.querySelector("[data-preview-stale]");
     const previewActions = document.querySelector("[data-preview-actions]");
-    form.elements.issuer?.addEventListener("change", () => {
+    const markStale = () => {
       if (!previewActions || !stale) return;
       for (const button of previewActions.querySelectorAll("button")) button.disabled = true;
       stale.hidden = false;
-    });
+    };
+    form.addEventListener("change", markStale);
+    form.addEventListener("input", markStale);
+    const purpose = form.elements.purpose;
+    const template = form.elements.template;
+    const categories = JSON.parse(document.getElementById("agreement-template-purposes").textContent);
+    let defaults = JSON.parse(document.getElementById("agreement-customer-defaults").textContent);
+    const options = Array.from(template.options, option => ({id: option.value, label: option.text}));
+    const annual = options.find(option => option.id === "pool-maintenance-annual-v3");
+    function refreshFields() {
+      const maintenance = purpose.value === "maintenance";
+      const chosen = template.value === "auto" ? defaults[purpose.value] || (maintenance && annual.id) : template.value;
+      const periodic = ["months", "year", "monthly", "grouping", "object_address"];
+      const single = ["from_date", "to_date", "description", "price"];
+      for (const wrapper of form.querySelectorAll("[data-field]")) {
+        const name = wrapper.dataset.field;
+        const visible = (!periodic.includes(name) || maintenance) && (!single.includes(name) || !maintenance)
+          && (name !== "split_before" || (maintenance && form.elements.grouping.value === "manual"))
+          && (name !== "first_date" || (maintenance && chosen && chosen !== annual.id))
+          && (name !== "extra_details" || chosen !== annual.id);
+        wrapper.hidden = !visible;
+        for (const field of wrapper.querySelectorAll("input, select, textarea")) field.disabled = !visible;
+      }
+    }
+    function refreshTemplates(selection) {
+      const fallback = defaults[purpose.value] || (purpose.value === "maintenance" && annual.id);
+      const effective = options.find(option => option.id === fallback);
+      template.replaceChildren(new Option(effective ? "По умолчанию: " + effective.label : "По умолчанию: не задан", "auto"));
+      for (const option of options) {
+        if (categories[option.id] === purpose.value) template.add(new Option(option.label, option.id));
+      }
+      template.value = Array.from(template.options).some(option => option.value === selection) ? selection : "auto";
+      refreshFields();
+    }
+    purpose.addEventListener("change", () => refreshTemplates("auto"));
+    template.addEventListener("change", refreshFields);
+    form.elements.grouping.addEventListener("change", refreshFields);
+    refreshTemplates(template.value);
     const loadAddresses = async (customer) => {
       addressRequest?.abort();
       const controller = new AbortController();
@@ -25,8 +62,13 @@
       try {
         const response = await fetch(url, {signal: controller.signal});
         if (!response.ok || response.redirected) throw Error();
-        const {addresses} = await response.json();
+        const result = await response.json();
+        const addresses = result.addresses;
         if (controller.signal.aborted) return;
+        defaults = result.defaults;
+        if (!form.elements.procurement_basis.value) form.elements.procurement_basis.value = result.procurement_basis;
+        if (!form.elements.extra_details.value) form.elements.extra_details.value = result.extra_details;
+        refreshTemplates(template.value);
         address.replaceChildren(new Option(addresses.length ? "Выберите адрес" : "В карточке нет адреса бассейна", ""));
         for (const value of addresses) address.add(new Option(value, value));
         if (addresses.length === 1) address.value = addresses[0];
@@ -36,6 +78,10 @@
     };
     input.addEventListener("input", () => {
       id.value = "";
+      defaults = {};
+      form.elements.extra_details.value = "";
+      form.elements.procurement_basis.value = "";
+      refreshTemplates("auto");
       addressRequest?.abort();
       address.replaceChildren(new Option("Выберите контрагента", ""));
       selected.textContent = "Выберите контрагента из списка.";
@@ -73,10 +119,8 @@
       }, 300);
     });
     form.querySelector("[data-all-months]").addEventListener("click", () => {
+      markStale();
       for (const checkbox of form.querySelectorAll('input[name="months"]')) checkbox.checked = true;
     });
-    const toggle = () => { form.querySelector("[data-manual-boundaries]").hidden = form.elements.grouping.value !== "manual"; };
-    form.elements.grouping.addEventListener("change", toggle);
-    toggle();
   }
 })();

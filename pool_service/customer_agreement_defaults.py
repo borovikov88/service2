@@ -40,13 +40,15 @@ class AgreementCustomerProfileForm(forms.ModelForm):
 
     class Meta:
         model = AgreementCustomerProfile
-        fields = ["pool_address", "signatory", "payment_rule", "receipt_channel", "payment_days", "payment_reference", "payment_funding", "legal_address", *BANK_LABELS]
+        fields = ["pool_address", "signatory", "payment_rule", "receipt_channel", "payment_days", "payment_reference", "payment_funding", "procurement_basis", "extra_details", "legal_address", *BANK_LABELS]
         labels = {
             **BANK_LABELS, "legal_address": "Юридический адрес заказчика",
             "pool_address": "Адрес бассейна, если у клиента больше одного объекта",
             "signatory": "Подписант заказчика, должность и основание полномочий",
             "receipt_channel": "Документ приёмки, с которого считается срок",
             "payment_days": "Срок после подписания документа о приёмке, рабочих дней",
+            "procurement_basis": "Основание закупки для договоров",
+            "extra_details": "Дополнительные реквизиты (ОКПО, лицевой счёт, получатель)",
             "payment_funding": "Источник средств после «за счёт» (если установлен договором)",
             "payment_reference": "Источник: актуальный договор, закупка, пункт положения или иное основание",
         }
@@ -191,6 +193,10 @@ def vat_for_periods(policies, year, months, total):
     """Only assert VAT when one confirmed policy covers all service days in this draft."""
     start = date(year, months[0], 1)
     end = date(year, months[-1], monthrange(year, months[-1])[1])
+    return vat_for_dates(policies, start, end, total)
+
+
+def vat_for_dates(policies, start, end, total):
     covering = [p for p in policies if p.valid_from <= start and p.valid_until >= end]
     touching = [p for p in policies if p.valid_from <= end and p.valid_until >= start]
     if len(covering) != 1 or len(touching) != 1:

@@ -658,9 +658,16 @@ urlpatterns += [
     path("contracts/<int:draft_id>/word/", customer_agreement_views.download_word, name="customer_agreement_word"),
 ]
 
-from . import customer_agreement_profile_views
+from . import agreement_template_views, customer_agreement_profile_views
 
 urlpatterns += [
     path("contracts/settings/organization/", customer_agreement_profile_views.supplier_profile, name="customer_agreement_supplier_profile"),
     path("clients/<int:client_id>/contract-profile/", customer_agreement_profile_views.customer_profile, name="customer_agreement_customer_profile"),
+]
+
+urlpatterns += [
+    path("contracts/templates/", agreement_template_views.catalog, name="agreement_template_catalog"),
+    path("contracts/templates/<int:template_id>/", agreement_template_views.catalog, name="agreement_template_edit"),
+    path("contracts/templates/versions/<int:revision_id>/word/", agreement_template_views.source, name="agreement_template_source"),
+    path("clients/<int:client_id>/contract-templates/", agreement_template_views.client_defaults, name="agreement_client_defaults"),
 ]

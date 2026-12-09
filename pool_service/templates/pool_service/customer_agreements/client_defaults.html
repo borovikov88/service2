@@ -1,0 +1,10 @@
+{% extends 'pool_service/base.html' %}
+{% block title %}Шаблоны договоров · {{ client.name }}{% endblock %}
+{% block content %}<main class="container py-4">
+  <a href="{% url 'client_detail' client.pk %}">← {{ client.name }}</a>
+  <h1 class="h3 mt-3">Шаблоны договоров заказчика</h1>
+  <p>Выбор в карточке имеет приоритет над общим шаблоном для МАДОУ.</p>
+  <ul>{% for row in rows %}<li>{{ row.label }} — {{ row.template.name|default:"не задан" }}{% if row.source %} ({{ row.source }}){% endif %}</li>{% endfor %}</ul>
+  <form method="post">{% csrf_token %}{{ form.as_p }}<button class="btn btn-primary">Сохранить выбор</button></form>
+  <p class="mt-3"><a href="{% url 'agreement_template_catalog' %}?org_id={{ organization.pk }}">Все шаблоны организации</a></p>
+</main>{% endblock %}

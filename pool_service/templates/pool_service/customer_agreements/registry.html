@@ -14,7 +14,7 @@
     {% else %}<span>{{ organization.name }}</span>{% endif %}
   </header>
   {% if can_edit_contract_profiles %}
-  <p><a href="{% url 'customer_agreement_supplier_profile' %}?org_id={{ organization.pk }}">Реквизиты и НДС нашей организации</a></p>
+  <p><a class="me-3" href="{% url 'agreement_template_catalog' %}?org_id={{ organization.pk }}">Шаблоны договоров</a><a href="{% url 'customer_agreement_supplier_profile' %}?org_id={{ organization.pk }}">Реквизиты и НДС нашей организации</a></p>
   {% endif %}
   <div class="agreement-layout">
     <div>

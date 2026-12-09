@@ -2,7 +2,7 @@
 <div id="agreement-list">
   <ul class="list-group" aria-label="Договоры">
   {% for draft in page %}
-    <li class="list-group-item"><a href="{{ list_url }}&amp;selected={{ draft.pk }}&amp;page={{ page.number }}#agreement-preview"{% if selected.pk == draft.pk %} aria-current="true"{% endif %}>{{ draft.snapshot.customer }} · {{ draft.snapshot.year|unlocalize }}</a>
+    <li class="list-group-item"><a href="{{ list_url }}&amp;selected={{ draft.pk }}&amp;page={{ page.number }}#agreement-preview"{% if selected.pk == draft.pk %} aria-current="true"{% endif %}>{{ draft.snapshot.customer }} · {% if draft.template_revision_id %}{{ draft.snapshot.title }} · {% endif %} {{ draft.snapshot.year|unlocalize }}</a>
       <span class="d-block">{{ draft.snapshot.start }} — {{ draft.snapshot.end }} · {{ draft.snapshot.total|floatformat:2 }} ₽</span>
       <small>Черновик № {{ draft.pk }} · {{ draft.created_at|date:"d.m.Y" }}</small>
     </li>

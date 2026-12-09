@@ -39,6 +39,13 @@
         {% if contract_profile_url %}
           <a class="btn btn-outline-secondary btn-sm" href="{{ contract_profile_url }}">Реквизиты для договоров</a>
         {% endif %}
+        {% customer_agreement_defaults client as contract_defaults %}
+        {% if contract_defaults %}<details class="border rounded-3 p-2"><summary>Шаблоны договоров</summary>
+          <ul class="mt-2">{% for row in contract_defaults %}<li>{{ row.label }} — {{ row.template.name|default:"не задан" }}
+            {% if row.source %}({{ row.source }}){% endif %}
+            {% if row.template %}<a href="{% url 'customer_agreement_create' %}?org_id={{ client.organization_id }}&amp;client_id={{ client.pk }}&amp;purpose={{ row.purpose }}">Создать договор</a>{% endif %}</li>{% endfor %}</ul>
+          {% if contract_profile_url %}<a href="{% url 'agreement_client_defaults' client.pk %}?org_id={{ client.organization_id }}">Изменить выбор</a>{% endif %}
+        </details>{% endif %}
         {% if can_manage and not profile.merged_into_id %}
         <details class="border rounded-3 p-2" data-contact-categories>
           <summary class="small fw-semibold">Категории контакта</summary>

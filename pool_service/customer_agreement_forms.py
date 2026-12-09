@@ -5,6 +5,8 @@ from decimal import Decimal
 from django import forms
 from django.core.exceptions import ValidationError
 
+from .customer_agreement_models import AgreementPurpose
+
 MONTHS = tuple(enumerate(
     ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
      "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"), 1
@@ -17,6 +19,7 @@ class MaintenanceDraftForm(forms.Form):
     issuer = forms.TypedChoiceField(label="Исполнитель", required=False, coerce=int, empty_value=None,
                                     widget=forms.Select(attrs={"class": "form-select"}))
     counterparty = forms.IntegerField(min_value=1, max_value=9223372036854775807, widget=forms.HiddenInput)
+    purpose = forms.ChoiceField(label="Назначение договора", choices=AgreementPurpose.choices, required=False)
     template = forms.ChoiceField(label="Шаблон", choices=[(TEMPLATE, "Годовое обслуживание бассейна")])
     year = forms.IntegerField(label="Год обслуживания", min_value=2000, max_value=2099)
     months = forms.TypedMultipleChoiceField(
@@ -35,13 +38,42 @@ class MaintenanceDraftForm(forms.Form):
     object_address = forms.CharField(label="Адрес бассейна из карточки", max_length=400, required=False, widget=forms.Select)
     procurement_basis = forms.CharField(label="Основание и требования закупки (если применимо)", max_length=1200, required=False, widget=forms.Textarea(attrs={"rows": 2}))
 
-    def __init__(self, *args, issuer_choices=(), **kwargs):
+    first_date = forms.DateField(label="Дата начала в первом месяце (если позже 1-го числа)", required=False,
+                                 widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
+    from_date = forms.DateField(label="Начало договора", required=False, widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
+    to_date = forms.DateField(label="Окончание договора", required=False, widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
+    description = forms.CharField(label="Перечень товаров или дополнительных услуг", required=False,
+                                  max_length=4000, widget=forms.Textarea(attrs={"rows": 3}))
+    price = forms.DecimalField(label="Общая стоимость, ₽", required=False, min_value=Decimal("0.01"),
+                               max_digits=12, decimal_places=2, localize=True)
+    extra_details = forms.CharField(label="Дополнительные реквизиты заказчика (ОКПО, лицевой счёт, получатель)",
+                                   required=False, max_length=1000, widget=forms.Textarea(attrs={"rows": 2}))
+
+    def __init__(self, *args, issuer_choices=(), templates=(), **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["issuer"].choices = issuer_choices
+        self.fields["template"].choices = [
+            ("auto", "По умолчанию для заказчика"), (TEMPLATE, "Годовое обслуживание бассейна"),
+            *((str(t.pk), t.name) for t in templates),
+        ]
+        if self.is_bound and self.data.get("purpose") in (AgreementPurpose.GOODS, AgreementPurpose.SERVICES):
+            for key in ("year", "monthly", "months", "grouping", "first_date", "split_before"):
+                self.fields[key].disabled = True
+                self.fields[key].required = False
+            for key in ("from_date", "to_date", "price", "description"):
+                self.fields[key].required = True
 
     def clean(self):
         data = super().clean()
+        data["purpose"] = data.get("purpose") or AgreementPurpose.MAINTENANCE
+        if data["purpose"] != AgreementPurpose.MAINTENANCE:
+            if data.get("from_date") and data.get("to_date") and data["to_date"] < data["from_date"]:
+                self.add_error("to_date", "Окончание должно быть не раньше начала.")
+            return data
         months = sorted(set(data.get("months", [])))
+        start = data.get("first_date")
+        if start and months and data.get("year") and (start.year, start.month) != (data["year"], months[0]):
+            self.add_error("first_date", "Укажите дату в первом выбранном месяце.")
         mode = data.get("grouping")
         boundaries = set(data.get("split_before", [])) if mode == "manual" else set()
         if boundaries and (not months or not boundaries <= set(months[1:])):
