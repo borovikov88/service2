@@ -343,6 +343,9 @@ def candidate_reason(product, inputs, required_flow, *, for_auto=False):
 
 def apply_product(row, product, catalog, selection="manual"):
     from .estimate_liner import validate_selection
+    from .estimate_liner_corner import strip_price_issue
+    if issue := strip_price_issue(row, product):
+        raise EstimateInputError(issue)
     if row['kind'] == 'uv' and product['kind'] != 'uv':
         raise EstimateInputError('Для строки УФ-установки выберите полную УФ-установку; лампы, колбы и другие товары не подходят для этой позиции.')
     validate_selection(row, product)
@@ -365,6 +368,8 @@ def apply_product(row, product, catalog, selection="manual"):
     row["specs"] = {k: product[k] for k in ("flow", "head", "filter_flow", "backwash_flow")}
     row["catalog"] = {k: product[k] for k in ("id", "url", "sku", "price", "available", "nominal_flow", "power", "power_options", "heating_power", "heater_type", "titanium", "embedded_role", "material", "lining")}
     row["catalog"]["filtration"] = product.get("filtration")
+    if row.get('basis') == 'liner_strip_length':
+        row['catalog']['strip_sale_unit'] = product['strip_sale_unit']
     row['catalog']['pump_facts'] = deepcopy(product.get('pump_facts', {}))
     row['catalog']['filter_facts'] = deepcopy(product.get('filter_facts', {}))
     row['catalog']['filter_valve'] = deepcopy(product.get('filter_valve', {}))
@@ -660,7 +665,8 @@ def refresh_prices(snapshot, catalog, variant_key):
                 origin["missing"] = True
                 continue
             from .estimate_liner import cut_issue
-            if issue := cut_issue(row.get('cut_roll'), product):
+            from .estimate_liner_corner import strip_price_issue
+            if issue := cut_issue(row.get('cut_roll'), product) or strip_price_issue(row, product):
                 row['catalog_review_note'] = 'Прежняя цена сохранена. ' + issue
                 skipped += 1
                 continue

@@ -6,7 +6,7 @@ import {capturePosition, restorePosition, installQuickVariants} from './viewport
 import {tableLinked, setTableLinked, applyLinkedRowChange, applyLinkedAdd, applyLinkedRowExcluded, applyLinkedTableExcluded} from './table-links.js?v=1';
 import {installHelp} from './help.js?v=6';
 import {displayNumber, money, indivisible, exactNumber, cleanNote, bindNumber, rawValue, installNumbers} from './numbers.js?v=3';
-import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, quantityRequired, moveRow} from './state.js?v=21';
+import {constructionScope, setConstructionExcluded, setExcluded, addRow, rowCopyTargets, copyRowToVariants, emptyRow, isWork, samePrice, workPriceTargets, automaticQuantity, stripUnit, quantityRequired, moveRow} from './state.js?v=22';
 
 const root = document.querySelector('#pool-estimator');
 const $ = selector => root.querySelector(selector);
@@ -590,6 +590,7 @@ root.addEventListener('click', event => {
     edit.elements.row_id.value = rowBeingEdited.id; edit.elements.block_id.value = block.id;
     for (const key of ['name', 'unit', 'brand', 'model', 'kind', 'quantity', 'price']) edit.elements.namedItem(key).value = rowBeingEdited[key] ?? '';
     for (const key of ['existing', 'auto_quantity']) edit.elements.namedItem(key).checked = rowBeingEdited[key];
+    edit.elements.unit.readOnly = rowBeingEdited.basis==='liner_strip_length' && rowBeingEdited.auto_quantity;
     for (const key of ['flow', 'head', 'filter_flow', 'backwash_flow']) edit.elements.namedItem(key).value = rowBeingEdited.specs[key] ?? '';
     edit.elements.quantity.required = quantityRequired(rowBeingEdited);
     $('#pe-row-catalog').hidden = Boolean(el.dataset.edit);
@@ -631,6 +632,10 @@ $('#pe-row-catalog').addEventListener('click', () => {
 $('#pe-row-form').addEventListener('change', event => {
   if (!['auto_quantity', 'kind', 'unit'].includes(event.target.name)) return;
   const f = event.currentTarget;
+  if(rowBeingEdited.basis==='liner_strip_length'){
+    f.elements.unit.readOnly=f.elements.auto_quantity.checked;
+    if(f.elements.auto_quantity.checked)f.elements.unit.value='пог. м';
+  }
   $('#pe-filter-parent-label').hidden = !['filter_media','filter_gravel','filter_valve'].includes(f.elements.kind.value);
   bindNumber(f.elements.quantity, rawValue(f.elements.quantity), {whole:indivisible(f.elements.unit.value)});
   f.elements.quantity.required = quantityRequired({...rowBeingEdited, kind:f.elements.kind.value,
@@ -643,6 +648,11 @@ $('#pe-row-form').addEventListener('submit', event => {
   row.selection_locked = true;
   for (const key of ['name', 'unit', 'brand', 'model', 'kind', 'quantity']) row[key] = rawValue(f.elements.namedItem(key));
   row.price = rawValue(f.elements.price) || null;
+  if(row.basis==='liner_strip_length' && stripUnit(row.unit)!==stripUnit(rowBeingEdited.unit)){
+    row.catalog=null;
+    if(samePrice(row.price,rowBeingEdited.price))row.price=null;
+    row.unit_price_manual=row.price!==null;
+  }
   if ((row.quantity !== rowBeingEdited.quantity || row.unit !== rowBeingEdited.unit) && indivisible(row.unit) && row.quantity !== '' && !Number.isInteger(Number(row.quantity))) {
     f.elements.quantity.setCustomValidity('Укажите целое количество для штучной позиции.'); f.elements.quantity.reportValidity(); return;
   }

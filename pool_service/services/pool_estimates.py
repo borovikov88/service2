@@ -504,6 +504,8 @@ def normalize_catalog(raw):
     if not url or raw.get("selection") not in ("auto", "manual") or raw.get("power") not in ("230", "400", "unknown") or raw.get("heater_type") not in ("", "exchanger", "electric", "heatpump"):
         raise EstimateInputError("Некорректные данные товара магазина.")
     result = {"id": str(raw["id"]), "url": url, "selection": raw["selection"], "power": raw["power"], "heater_type": raw["heater_type"]}
+    if raw.get('strip_sale_unit') in ('metre', 'piece'):
+        result['strip_sale_unit'] = raw['strip_sale_unit']
     from .estimate_fitting_facts import SOURCE
     result['specification_note'] = string(raw.get('specification_note', ''), 'Источник характеристик', 1000)
     result['specification_source'] = SOURCE if raw.get('specification_source') == SOURCE else ''
@@ -686,6 +688,10 @@ def normalize_snapshot(raw):
                 # must not round that saved quantity and silently change the charge.
                 quantity_places = None if (result.get("construction_version") and item["basis"] in construction.BASES or item["basis"] in designer.LINER_BASES) else 3
                 raw_quantity = row.get("quantity")
+                if item['basis'] == 'liner_strip_length' and item['auto_quantity'] and not item['existing']:
+                    if corner.strip_unit(item['unit']) != 'metre':
+                        raise EstimateInputError('Автоматическое количество полосы задано в погонных метрах. Для отрезков укажите количество вручную.')
+                    raw_quantity = ((result['inputs'].get('designer_takeoff') or {}).get('liner') or {}).get('strip_length')
                 if item.get('cut_roll') and item['auto_quantity'] and not item['existing']:
                     if item['unit'] != 'м²':
                         raise EstimateInputError('Автоматическое количество плёнки по раскрою задаётся в м².')
@@ -713,6 +719,8 @@ def normalize_snapshot(raw):
                     raise EstimateInputError('Выберите способ разгрузки.')
                 item['handling_mass'] = _optional(number(row.get('handling_mass'),'Масса для ПРР, т',optional=True,minimum='0',maximum='1000000'))
                 item["catalog"] = normalize_catalog(row.get("catalog"))
+                if item["catalog"] and (issue := corner.strip_price_issue(item, item["catalog"])):
+                    raise EstimateInputError(issue)
                 clean["rows"].append(item)
             cleaned.append(clean)
         profile = string(variant.get('embedded_profile', embedded.DEFAULTS[key]), 'Комплектация закладных', 30)

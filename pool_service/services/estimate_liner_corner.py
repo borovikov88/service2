@@ -1,8 +1,27 @@
-"""Owner-specified 2 m liner angle: complete pieces, no invented retail price."""
+"""Mounting profiles for PVC liners and their sale units."""
 from decimal import Decimal, ROUND_UP
+import re
 URL='https://shop.aqualine22.ru/basseini/297-otdelochnye-materialy/307-lajner/krepegnyj-ugol-vneshnij-pvh-aquaviva-0050032-m.html'
 ID='liner_corner_2m'
 OFF='Уголок ПВХ применяется для плёнки'
+
+
+def strip_unit(value):
+    unit = ''.join(str(value).lower().split()).replace('.', '')
+    if unit in {'м', 'погм', 'мп', 'погонныйметр', 'метр'}:
+        return 'metre'
+    if unit in {'шт', 'штука', 'отрезок'}:
+        return 'piece'
+    return None
+
+
+def strip_price_issue(row, product):
+    if row.get('basis') != 'liner_strip_length':
+        return ''
+    unit = strip_unit(row['unit'])
+    if not unit or product.get('strip_sale_unit') != unit:
+        return f"Единица цены товара не совпадает с единицей строки «{row['unit']}» или не указана в каталоге. Введите проверенную цену за {row['unit']} вручную."
+    return ''
 
 
 def sync(snapshot,create=False):
@@ -40,7 +59,11 @@ def initialize(snapshot):
 
 
 def classify(specs,name,brand,offer,url):
-    import re
+    if re.search(r'\b(?:полоса|планка|профиль)\b', name, re.I):
+        units = {strip_unit(p.text) for p in offer.findall('param')
+                 if (p.get('name') or '').strip().lower() in {'единица цены', 'единица продажи', 'единица измерения'}}
+        if len(units) == 1 and None not in units:
+            specs['strip_sale_unit'] = units.pop()
     sku=offer.findtext('vendorCode','')
     if url==URL or (brand.casefold()=='aquaviva' and (sku in {'0050032','0050032M'} or re.search(r'(?<!\d)0050032(?!\d)',name)) and re.search(r'угол',name,re.I)):
         specs['kind']='liner_corner'

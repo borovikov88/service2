@@ -233,7 +233,8 @@ test('automatic edits retain the measured sheets and all external corner profile
     base:{area:'49.4208'}, grip:{area:'2.8908'}, angle:{sticks:13}, strip_length:'7.1234567'
   }}}, geometry:{perimeter:18}};
   assert.deepEqual(['liner_cut_area','liner_grip_area','liner_corner','liner_strip_length'].map(
-    basis => automaticQuantity(snapshot,'economy',{basis})), ['49.4208','2.8908','13','7.1234567']);
+    basis => automaticQuantity(snapshot,'economy',{basis,unit:'пог. м'})), ['49.4208','2.8908','13','7.1234567']);
+  assert.equal(automaticQuantity(snapshot,'economy',{basis:'liner_strip_length',unit:'шт.'}),null);
 });
 
 test('PVC profiles follow the exposed interior and separate slope strips from convex steps', () => {
