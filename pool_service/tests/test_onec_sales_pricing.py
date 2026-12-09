@@ -78,11 +78,38 @@ class RetailCalculationTests(SimpleTestCase):
     def test_missing_inactive_zero_and_ambiguous_prices_fail_closed(self):
         original = deepcopy(self.fresh.objects[PRICES])
         for rows in ([], [{**original[0], "Актуальность": False}],
-                     [{**original[0], "Цена": "0"}], [original[0], original[0]]):
+                     [{**original[0], "Цена": "0"}], [original[0], original[0]],
+                     [original[0], {**original[0], "Period": original[0]["Period"] + ".000000"}]):
             self.fresh.objects[PRICES] = deepcopy(rows)
             with self.subTest(rows=len(rows)), self.assertRaises((WriteError, TransportFailure)):
                 self.compile(self.sale())
         self.assertFalse(self.fresh.posts)
+
+    def test_empty_record_currency_inherits_only_checked_single_currency_kind(self):
+        self.price(ВалютаЦены_Key="00000000-0000-0000-0000-000000000000")
+        self.assertEqual(self.compile(self.sale())["СуммаДокумента"], "540.00")
+        self.fresh.objects[PRICE_TYPES][0]["НесколькоВалютДляЦен"] = True
+        with self.assertRaisesRegex(WriteError, "Валюта"):
+            self.compile(self.sale())
+
+    def test_bounded_characteristic_selection_never_filters_empty_reference_in_fresh(self):
+        original_call = self.writer._call
+        def guarded(method, entity, **kwargs):
+            if entity == PRICES:
+                self.assertNotIn("Характеристика_Key", kwargs["query"]["$filter"])
+                self.assertEqual(kwargs["query"]["$top"], "21")
+            return original_call(method, entity, **kwargs)
+        with patch.object(self.writer, "_call", side_effect=guarded):
+            self.compile(self.sale())
+        original = deepcopy(self.fresh.objects[PRICES][0])
+        # A tie at the window boundary could hide another price for our characteristic.
+        self.fresh.objects[PRICES] += [{**original, "Характеристика_Key": str(uuid4())} for _ in range(20)]
+        with self.assertRaisesRegex(WriteError, "неполон"):
+            self.compile(self.sale())
+        # A strictly older boundary proves the latest match without a full history dump.
+        for row in self.fresh.objects[PRICES][1:]:
+            row["Period"] = "2019-01-01T00:00:00"
+        self.assertEqual(self.compile(self.sale())["Запасы"][0]["Цена"], "61")
 
     def test_price_kind_currency_and_tax_mode_cannot_change(self):
         kind = self.fresh.objects[PRICE_TYPES][0]

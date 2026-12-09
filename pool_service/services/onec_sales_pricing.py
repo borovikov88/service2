@@ -17,6 +17,7 @@ RETAIL = "Розничная цена"
 EMPTY = "00000000-0000-0000-0000-000000000000"
 PERCENT = "ПроцентСкидкиНаценки"
 DISCOUNT = "СуммаСкидкиНаценки"
+PRICE_WINDOW = 20
 PRICE_FIELDS = ("Period", "Номенклатура_Key", "ВидЦен_Key", "Характеристика_Key",
                 "ЕдиницаИзмерения", "ЕдиницаИзмерения_Type", "ВалютаЦены_Key", "Цена", "Актуальность")
 
@@ -34,35 +35,42 @@ def _latest_price(writer, item, kind, characteristic, unit, before):
     except (ValueError, TypeError):
         raise WriteError("Для розничной цены нужна локальная дата документа 1С.") from None
     where = " and ".join((reference_filter("Номенклатура_Key", item), reference_filter("ВидЦен_Key", kind),
-        "Характеристика_Key eq guid'" + characteristic + "'",
         compound_reference_filter("ЕдиницаИзмерения", unit, UNITS),
         "Period le datetime'" + cutoff.isoformat() + "'"))
+    # Fresh returns HTTP 500 for an empty characteristic in the OData predicate.
+    # Read a bounded ordered window and prove the exact characteristic locally.
     raw, _ = writer._call("GET", PRICES, query={"$select": ",".join(PRICE_FIELDS), "$filter": where,
-                                              "$orderby": "Period desc", "$top": "2"})
+                                              "$orderby": "Period desc", "$top": str(PRICE_WINDOW + 1)})
     try:
         rows, more = diagnostic._payload_page(raw)
-        if len(rows) > 2 or (more and len(rows) < 2):
+        if len(rows) > PRICE_WINDOW + 1 or (more and len(rows) < PRICE_WINDOW + 1):
             raise ValueError
-        dates = []
+        dates, matched = [], []
         for row in rows:
             if not isinstance(row, dict) or not set(PRICE_FIELDS) <= row.keys():
                 raise ValueError
             stamp = datetime.fromisoformat(row["Period"])
             if stamp.tzinfo is not None or stamp > cutoff:
                 raise ValueError
+            row_characteristic = row["Характеристика_Key"] if row["Характеристика_Key"] == EMPTY else guid(row["Характеристика_Key"])
             if (guid(row["Номенклатура_Key"]) != item or guid(row["ВидЦен_Key"]) != kind
-                    or (row["Характеристика_Key"] if row["Характеристика_Key"] == EMPTY else guid(row["Характеристика_Key"])) != characteristic
                     or guid(row["ЕдиницаИзмерения"]) != unit
                     or row["ЕдиницаИзмерения_Type"] != "StandardODATA." + UNITS):
                 raise ValueError
             dates.append(stamp)
-        if len(dates) == 2 and dates[0] <= dates[1]:
+            if row_characteristic == characteristic:
+                matched.append(row)
+        if any(before < after for before, after in zip(dates, dates[1:])):
+            raise ValueError
+        if len(matched) > 1 and datetime.fromisoformat(matched[0]["Period"]) == datetime.fromisoformat(matched[1]["Period"]):
             raise ValueError
     except (diagnostic.OneCDiagnosticError, ValueError, TypeError, KeyError):
         raise TransportFailure("История розничной цены неоднозначна или неполна. Запись остановлена.") from None
-    if not rows or rows[0]["Актуальность"] is not True:
+    if (more or len(rows) == PRICE_WINDOW + 1) and (not matched or dates[-1] >= datetime.fromisoformat(matched[0]["Period"])):
+        raise WriteError("Поиск розничной цены неполон: нельзя однозначно выбрать характеристику в ограниченной истории. Запись остановлена.")
+    if not matched or matched[0]["Актуальность"] is not True:
         raise WriteError("На дату документа нет действующей розничной цены для товара, характеристики и единицы. Заполните её в 1С; прежняя продажа не заменяет прайс.")
-    return {name: rows[0][name] for name in PRICE_FIELDS}
+    return {name: matched[0][name] for name in PRICE_FIELDS}
 
 
 def complete_sales_prices(writer, entity, body):
@@ -91,7 +99,9 @@ def complete_sales_prices(writer, entity, body):
         if key not in cache:
             cache[key] = _latest_price(writer, item, body["ВидЦен_Key"], characteristic, unit, body["Date"])
         price_row = cache[key]
-        if guid(price_row["ВалютаЦены_Key"]) != guid(body["ВалютаДокумента_Key"]):
+        # UNF can leave the record's currency empty for a single-currency kind.
+        # _price_type has already proved that kind's exact currency and mode.
+        if price_row["ВалютаЦены_Key"] != EMPTY and guid(price_row["ВалютаЦены_Key"]) != guid(body["ВалютаДокумента_Key"]):
             raise WriteError("Валюта розничной цены не совпадает с документом.")
         retail = number(price_row["Цена"], "Розничная цена", positive=True)
         if "Цена" in row and number(row["Цена"], "Цена") != retail:
