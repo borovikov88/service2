@@ -579,8 +579,8 @@ def _run_one(row, writer, source, position, authenticated=None):
         if direct_document and (row.document_snapshot or {}).get("trade_contract_source"):
             from .onec_trade_contracts import verify_auto_contract
             verify_auto_contract(writer, entity, body, row.document_snapshot["trade_contract_source"])
-        from .onec_nomenclature_accounts import verify_invoice_accounts
-        verify_invoice_accounts(writer, entity, body)
+        from .onec_nomenclature_accounts import verify_trade_accounts
+        verify_trade_accounts(writer, entity, body)
         from .onec_invoice_orders import verify_invoice_order, PROFILES as ORDER_INVOICES
         if direct_document and entity in ORDER_INVOICES:
             verify_invoice_order(writer, entity, body, source, (row.document_snapshot or {}).get("invoice_order_source"))
