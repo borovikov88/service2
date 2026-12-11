@@ -225,8 +225,8 @@ def document_payload(writer, entity, intent, key, submitted_at):
         local_time = timezone.localtime(submitted_at, accounting_zone)
         body["Date"] = local_time.replace(microsecond=0, tzinfo=None).isoformat()
     complete_trade(writer, entity, body, intent)
-    from .onec_nomenclature_accounts import verify_invoice_accounts
-    verify_invoice_accounts(writer, entity, body)
+    from .onec_nomenclature_accounts import verify_trade_accounts
+    verify_trade_accounts(writer, entity, body)
     from .onec_invoice_orders import complete_invoice_order
     complete_invoice_order(writer, entity, body, intent)
     if entity == PRICE_SETTING:

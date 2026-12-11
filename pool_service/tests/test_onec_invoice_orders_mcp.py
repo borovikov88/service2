@@ -109,6 +109,78 @@ class InvoiceOrderMcpTests(TestCase):
         self.assertFalse(self.fresh.posts)
         self.assertFalse(OneCWriteFence.objects.exists())
 
+    def order_args(self, entity, number):
+        args = deepcopy(self.args)
+        args["document_type"] = entity
+        args["source_number"] = number
+        args["fields"].pop("СтруктурнаяЕдиница_Key")
+        return args
+
+    def test_orders_reject_each_empty_stock_account_before_preparing_a_write(self):
+        self.confirm()
+        card = self.fresh.objects[ITEMS][0]
+        for entity in (ORDER, CUSTOMER_ORDER):
+            for field in ACCOUNT_FIELDS:
+                with self.subTest(entity=entity, field=field), patch.dict(card, {field: EMPTY}):
+                    result = self.call("create_1c_document", self.order_args(entity, entity + field))
+                    self.assertTrue(result.get("isError"), result)
+                    self.assertIn(card["Description"], str(result))
+                    self.assertIn("счета учёта", str(result))
+                    self.assertFalse(self.fresh.posts)
+                    self.assertFalse(OneCWriteFence.objects.exists())
+
+    def test_order_accounts_changed_after_snapshot_block_first_post(self):
+        self.confirm()
+        original = writes._document_snapshot
+        card = self.fresh.objects[ITEMS][0]
+        def changed(*args, **kwargs):
+            result = original(*args, **kwargs)
+            card[ACCOUNT_FIELDS[0]] = EMPTY
+            return result
+        for entity in (ORDER, CUSTOMER_ORDER):
+            with self.subTest(entity=entity), patch.dict(card), patch.object(writes, "_document_snapshot", side_effect=changed):
+                result = self.call("create_1c_document", self.order_args(entity, entity))
+                self.assertTrue(result.get("isError"), result)
+                self.assertIn("счета учёта", str(result))
+                self.assertFalse(self.fresh.posts)
+                self.assertFalse(OneCWriteFence.objects.exists())
+
+    def test_valid_orders_stay_unposted_and_retries_do_not_duplicate(self):
+        self.confirm()
+        for entity in (ORDER, CUSTOMER_ORDER):
+            args = self.order_args(entity, entity)
+            with self.subTest(entity=entity):
+                for _attempt in range(2):
+                    result = self.call("create_1c_document", args)
+                    self.assertFalse(result.get("isError"), result)
+                bodies = [body for posted_entity, body in self.fresh.posts if posted_entity == entity]
+                self.assertEqual(len(bodies), 1)
+                self.assertFalse(bodies[0]["Posted"])
+
+    def test_orders_do_not_require_stock_accounts_for_services_or_work(self):
+        self.confirm()
+        card = self.fresh.objects[ITEMS][0]
+        for entity in (ORDER, CUSTOMER_ORDER):
+            for item_type in ("Услуга", "Работа"):
+                with self.subTest(entity=entity, item_type=item_type), patch.dict(card, {
+                        "ТипНоменклатуры": item_type, **dict.fromkeys(ACCOUNT_FIELDS, EMPTY)}):
+                    result = self.call("create_1c_document", self.order_args(entity, entity + item_type))
+                    self.assertFalse(result.get("isError"), result)
+        self.assertEqual(len(self.fresh.posts), 4)
+
+    def test_uncertain_order_post_is_reconciled_after_card_accounts_change(self):
+        self.confirm()
+        card = self.fresh.objects[ITEMS][0]
+        for entity in (ORDER, CUSTOMER_ORDER):
+            args = self.order_args(entity, entity)
+            with self.subTest(entity=entity), patch.dict(card):
+                self.fresh.lose_response = True
+                self.assertTrue(self.call("create_1c_document", args).get("isError"))
+                card[ACCOUNT_FIELDS[0]] = EMPTY
+                result = self.call("create_1c_document", args)
+                self.assertFalse(result.get("isError"), result)
+                self.assertEqual(sum(posted_entity == entity for posted_entity, _body in self.fresh.posts), 1)
+
     def test_existing_invoice_header_and_rows_are_found_by_typed_order_reference(self):
         self.confirm()
         prior = self.fresh.seed(RECEIPT, Date="2026-11-30T12:00:00", Организация_Key=self.fresh.organ,
